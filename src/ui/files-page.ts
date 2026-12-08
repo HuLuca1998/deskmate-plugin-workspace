@@ -323,10 +323,12 @@ async function revealAndOpenFile(rawPath: string, opts: { line?: number; source:
   const existingDirs = new Set<string>(treeStore.listings.keys());
   for (const dir of ancestorDirs(relPath)) {
     if (projectId !== host.currentProject || host.mode !== "ready") return;
-    if (treeStore.hasListing(dir) || await fetchDir(projectId, dir)) { if (dir) treeStore.expanded.add(dir); existingDirs.add(dir); }
-    else break;
+    if (dir) treeStore.expanded.add(dir);
+    if (treeStore.hasListing(dir) || await fetchDir(projectId, dir)) existingDirs.add(dir);
+    else { if (dir) treeStore.expanded.delete(dir); break; }
   }
   if (projectId !== host.currentProject || host.mode !== "ready") return;
+  rebuildTreeRows(true);
   if (isMarkdownFile(relPath)) mdMode = opts.line ? "source" : "rendered";
   fileViewTab = "content";
   const found = await openFile(relPath, { preserveScroll: false, ...(opts.line ? { line: opts.line } : {}), animateSwap: opts.source !== "follow" });

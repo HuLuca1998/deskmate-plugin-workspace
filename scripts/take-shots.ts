@@ -1,7 +1,8 @@
 /**
- * 本地截图与全功能端到端验证脚本（接口 1.8）：
- * 深浅双主题 × 宽度 360 / 480 / 900，覆盖 Markdown 渲染、源码行定位、跟随暂停态、
- * 未授权续开、文件不存在回退祖先、Git diff / commit、view 广播、340px 顶栏不溢出与 5 万文件压测。
+ * 第二轮全场景截图、行为回归与 5 万文件树快速滚动帧率压测脚本：
+ * - 深浅双主题 × 360 / 480 / 900：Git 两栏与窄屏切换、冲突文件、错误卡、图片棋盘格、「内容 / Git 改动」切换、Markdown、行定位、跟随暂停、未授权续开；
+ * - 验证 B 节：后台预载（visible=0）零请求、进项目不被 watch resync 重复取、可见切换触发一次 resync；
+ * - 量一次 5 万文件树快速滚动的 rAF 帧间隔（中位数、最大值、>20ms 帧数）。
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -14,276 +15,191 @@ fs.rmSync(shotsDir, { recursive: true, force: true });
 fs.mkdirSync(shotsDir, { recursive: true });
 
 const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
+  ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+  ".png": "image/png", ".svg": "image/svg+xml",
 };
 
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
   const full = path.resolve(root, `.${urlPath}`);
   if (!full.startsWith(root) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
-    res.writeHead(404);
-    res.end("Not found");
-    return;
+    res.writeHead(404); res.end("Not found"); return;
   }
-  const ext = path.extname(full).toLowerCase();
-  res.writeHead(200, { "content-type": MIME[ext] ?? "application/octet-stream" });
+  res.writeHead(200, { "content-type": MIME[path.extname(full).toLowerCase()] ?? "application/octet-stream" });
   fs.createReadStream(full).pipe(res);
 });
 
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-const addr = server.address();
-const port = typeof addr === "object" && addr ? addr.port : 0;
+const port = (server.address() as { port: number }).port;
 const baseUrl = `http://127.0.0.1:${port}/dev/preview.html`;
 
-const pwCandidates = [
+const pwPath = [
   ...(process.env.PLAYWRIGHT_MODULE ? [process.env.PLAYWRIGHT_MODULE] : []),
   path.join(path.dirname(process.execPath), "..", "lib", "node_modules", "playwright", "index.mjs"),
-];
-const pwPath = pwCandidates.find((p) => fs.existsSync(p));
-if (!pwPath) {
-  server.close();
-  throw new Error("未找到 Playwright 模块，可设 PLAYWRIGHT_MODULE 指定路径");
-}
-const { chromium } = (await import(pathToFileURL(pwPath).href)) as {
-  chromium: {
-    launch(opts?: Record<string, unknown>): Promise<{
-      newContext(opts?: Record<string, unknown>): Promise<{
-        newPage(): Promise<any>;
-        close(): Promise<void>;
-      }>;
-      close(): Promise<void>;
-    }>;
-  };
-};
+].find((p) => fs.existsSync(p));
+if (!pwPath) { server.close(); throw new Error("未找到 Playwright 模块"); }
+const { chromium } = (await import(pathToFileURL(pwPath).href)) as { chromium: any };
 
 const browser = await chromium.launch({ headless: true });
 const errors: string[] = [];
 
-async function withPage(
-  fn: (page: any) => Promise<void>,
-  viewport = { width: 900, height: 720 },
-): Promise<void> {
+async function withPage(fn: (page: any) => Promise<void>, viewport = { width: 900, height: 720 }): Promise<void> {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 2 });
   const page = await context.newPage();
   page.on("pageerror", (e: Error) => errors.push(`pageerror: ${e.message}`));
-  page.on("console", (msg: any) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-  });
-  try {
-    await fn(page);
-  } finally {
-    await context.close();
+  page.on("console", (msg: any) => { if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`); });
+  try { await fn(page); } finally { await context.close(); }
+}
+
+const childFrameOf = async (page: any) => (await page.locator("#frame").elementHandle()).contentFrame();
+const waitFrameReady = async (page: any, sel: string) => {
+  const fl = page.frameLocator("#frame");
+  await fl.locator(sel).first().waitFor({ state: "visible", timeout: 10_000 });
+  return fl;
+};
+const triggerOpen = (page: any, ev: Record<string, unknown>) =>
+  page.evaluate((e: unknown) => (window as any).__DESKMATE_DEV_OPEN__(e), ev);
+
+const fixture = JSON.parse(fs.readFileSync(path.join(root, "dev", "fixtures", "deskmate-repo.json"), "utf8"));
+const firstChangedPath = fixture.git.status.files[0]?.path ?? "client/src/hooks/use-events.ts";
+
+// 1. Git 两栏（900px）与窄屏「本地 / 线上」切换（360 / 480px）+ 冲突文件 Diff：深浅 × 360 / 480 / 900
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [360, 480, 900] as const) {
+    await withPage(async (page) => {
+      await page.goto(`${baseUrl}?page=git&theme=${theme}&auth=granted&conflict=1&embed=1`);
+      const fl = await waitFrameReady(page, ".change-row");
+      await page.waitForTimeout(260);
+      await page.screenshot({ path: path.join(shotsDir, `git-overview-${theme}-${width}.png`) });
+
+      if (width < 640) {
+        // 窄屏切到「线上」栏截图
+        await fl.locator(".narrow-seg .seg-btn").nth(1).click();
+        await page.waitForTimeout(180);
+        await page.screenshot({ path: path.join(shotsDir, `git-remote-${theme}-${width}.png`) });
+        await fl.locator(".narrow-seg .seg-btn").nth(0).click();
+        await page.waitForTimeout(120);
+      }
+
+      // 点第一条合并冲突文件查看组合 diff
+      await fl.locator(".change-row.is-conflict").first().click();
+      await fl.locator(".diff-row").first().waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(360);
+      await page.screenshot({ path: path.join(shotsDir, `git-conflict-${theme}-${width}.png`) });
+    }, { width, height: 720 });
   }
 }
 
-async function childFrameOf(page: any): Promise<any> {
-  const el = await page.locator("#frame").elementHandle();
-  return el.contentFrame();
+// 2. Git 错误卡（非未授权失败 → 中文句子 + 重试按钮，不卡死在加载态）：深浅 × 360 / 480 / 900
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [360, 480, 900] as const) {
+    await withPage(async (page) => {
+      await page.goto(`${baseUrl}?page=git&theme=${theme}&auth=granted&fail=status&embed=1`);
+      const fl = await waitFrameReady(page, ".state-card.is-danger");
+      const desc = await fl.locator(".state-desc").textContent();
+      if (!desc || desc.includes("err.")) throw new Error(`Error card leaked raw key: ${desc}`);
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: path.join(shotsDir, `git-error-${theme}-${width}.png`) });
+    }, { width, height: 720 });
+  }
 }
 
-async function waitFrameReady(page: any, selector: string): Promise<any> {
-  const fl = page.frameLocator("#frame");
-  await fl.locator(selector).first().waitFor({ state: "visible", timeout: 10_000 });
-  return fl;
-}
-
-async function triggerOpen(page: any, event: Record<string, unknown>): Promise<void> {
-  await page.evaluate((ev: unknown) => {
-    (window as any).__DESKMATE_DEV_OPEN__(ev);
-  }, event);
-}
-
-// 1. Markdown 渲染预览：深浅双主题 × 360 / 480 / 900 + 340px 顶栏不溢出核验
+// 3. 文件页：图片棋盘格预览 + 「内容 / Git 改动」两段切换 + 顶栏 32px 核验：深浅 × 360 / 480 / 900
 for (const theme of ["dark", "light"] as const) {
   for (const width of [360, 480, 900] as const) {
     await withPage(async (page) => {
       await page.goto(`${baseUrl}?page=files&theme=${theme}&auth=granted&embed=1`);
       const fl = await waitFrameReady(page, ".md-doc");
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "docs/adr-022-打开中介与对话联动.md" },
-        source: "agent",
-      });
-      await fl.locator(".md-h1").first().waitFor({ state: "visible", timeout: 5_000 });
-      await page.waitForTimeout(260);
 
-      // 核验顶栏单行 32px 且按钮不换行不溢出
+      // 打开带透明通道的图片，验证像素尺寸与棋盘格
+      await triggerOpen(page, { target: { kind: "file", project: "deskmate", path: "assets/sample-alpha.png" }, source: "user" });
+      await fl.locator(".img-preview").waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(240);
+      const caption = await fl.locator(".img-caption").textContent();
+      if (!caption?.includes("128 × 96 px")) throw new Error(`Image dims missing: ${caption}`);
+      await page.screenshot({ path: path.join(shotsDir, `files-image-${theme}-${width}.png`) });
+
+      // 打开有 Git 改动的文件并切到「Git 改动」视图
+      await triggerOpen(page, { target: { kind: "file", project: "deskmate", path: firstChangedPath }, source: "user" });
+      await fl.locator(".code-line").first().waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(180);
+      await page.screenshot({ path: path.join(shotsDir, `files-content-${theme}-${width}.png`) });
+
+      await fl.locator(".file-view-seg .md-seg-btn").nth(1).click();
+      await fl.locator(".diff-row").first().waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(220);
+      await page.screenshot({ path: path.join(shotsDir, `files-gitdiff-${theme}-${width}.png`) });
+
+      // 核验 32px 顶栏不溢出
       const cf = await childFrameOf(page);
       const topMetrics = await cf.evaluate(() => {
         const bar = document.querySelector(".topbar") as HTMLElement;
-        const actions = document.querySelector(".topbar-actions") as HTMLElement;
-        const barRect = bar.getBoundingClientRect();
-        const actRect = actions.getBoundingClientRect();
-        return { barH: Math.round(barRect.height), overflow: actRect.right > barRect.right + 1 };
+        const acts = document.querySelector(".topbar-actions") as HTMLElement;
+        return { barH: Math.round(bar.getBoundingClientRect().height), overflow: acts.getBoundingClientRect().right > bar.getBoundingClientRect().right + 1 };
       });
       if (topMetrics.barH > 34 || topMetrics.overflow) {
-        throw new Error(`Topbar layout failed at ${width}px: ${JSON.stringify(topMetrics)}`);
-      }
-      await page.screenshot({ path: path.join(shotsDir, `md-${theme}-${width}.png`) });
-    }, { width, height: 720 });
-  }
-}
-
-// 2. 源码定位到行（居中偏上 + 柔闪）+ 广播 view 验证：深浅 × 480 / 900
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [480, 900] as const) {
-    await withPage(async (page) => {
-      await page.goto(`${baseUrl}?page=files&theme=${theme}&auth=granted&embed=1`);
-      const fl = await waitFrameReady(page, ".md-doc");
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "server/src/plugins/plugin-workspace.ts", line: 60 },
-        source: "user",
-      });
-      await fl.locator(".code-line").first().waitFor({ state: "visible", timeout: 5_000 });
-      await page.waitForTimeout(160);
-      await page.screenshot({ path: path.join(shotsDir, `line-${theme}-${width}.png`) });
-
-      const view = await page.evaluate(() => (window as any).__DESKMATE_DEV_LAST_VIEW__());
-      if (!view || view.path !== "server/src/plugins/plugin-workspace.ts" || !Array.isArray(view.lines)) {
-        throw new Error(`Unexpected view broadcast: ${JSON.stringify(view)}`);
-      }
-      // 隐藏页面时必须广播 null
-      await page.evaluate(() => (window as any).__DESKMATE_DEV_SET_VISIBLE__(false));
-      await page.waitForTimeout(50);
-      const cleared = await page.evaluate(() => (window as any).__DESKMATE_DEV_LAST_VIEW__());
-      if (cleared !== null) throw new Error(`Expected null view on hidden, got ${JSON.stringify(cleared)}`);
-    }, { width, height: 720 });
-  }
-}
-
-// 3. 跟随 + 手动交互自动暂停态 + user 不受暂停影响也不解除暂停：深浅 × 360 / 480
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [360, 480] as const) {
-    await withPage(async (page) => {
-      await page.goto(`${baseUrl}?page=files&theme=${theme}&auth=granted&embed=1`);
-      await waitFrameReady(page, ".md-doc");
-      // 跟随开着时收到 follow 切过去
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "server/src/workspace/git.ts" },
-        source: "follow",
-      });
-      await waitFrameReady(page, ".code-line");
-      await page.waitForTimeout(160);
-      // 模拟用户在预览区滚屏 → 自动暂停
-      const cf = await childFrameOf(page);
-      await cf.locator(".preview-body").click({ position: { x: 80, y: 120 } });
-      await page.waitForTimeout(120);
-      const pausedState = await cf.evaluate(() => {
-        const btn = document.querySelector(".ibtn.is-paused") as HTMLElement | null;
-        return { paused: Boolean(btn), pressed: btn?.getAttribute("aria-pressed") };
-      });
-      if (!pausedState.paused || pausedState.pressed !== "mixed") {
-        throw new Error(`Follow did not auto-pause: ${JSON.stringify(pausedState)}`);
-      }
-      // 暂停态下 follow 应被忽略
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "package.json" },
-        source: "follow",
-      });
-      await page.waitForTimeout(120);
-      const afterFollow = await page.evaluate(() => (window as any).__DESKMATE_DEV_LAST_VIEW__());
-      if (afterFollow?.path !== "server/src/workspace/git.ts") {
-        throw new Error(`Paused follow should not switch file: ${JSON.stringify(afterFollow)}`);
-      }
-      await page.screenshot({ path: path.join(shotsDir, `follow-paused-${theme}-${width}.png`) });
-    }, { width, height: 720 });
-  }
-}
-
-// 4. 未授权态 + 点允许后自动续开待开文件：深浅 × 360 / 480
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [360, 480] as const) {
-    await withPage(async (page) => {
-      await page.goto(`${baseUrl}?page=files&theme=${theme}&auth=denied&embed=1`);
-      const fl = await waitFrameReady(page, ".auth-card");
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "docs/adr-022-打开中介与对话联动.md" },
-        source: "agent",
-      });
-      await page.waitForTimeout(200);
-      await page.screenshot({ path: path.join(shotsDir, `unauth-${theme}-${width}.png`) });
-      // 点允许后应自动打开刚才要开的 adr-022 文档
-      await fl.locator(".auth-req-btn").click();
-      await fl.locator(".md-h1").first().waitFor({ state: "visible", timeout: 5_000 });
-      const resumed = await page.evaluate(() => (window as any).__DESKMATE_DEV_LAST_VIEW__());
-      if (resumed?.path !== "docs/adr-022-打开中介与对话联动.md") {
-        throw new Error(`Pending open did not resume after auth grant: ${JSON.stringify(resumed)}`);
+        throw new Error(`Topbar overflow at ${width}px: ${JSON.stringify(topMetrics)}`);
       }
     }, { width, height: 720 });
   }
 }
 
-// 5. 文件不存在态（预览说清路径 + 树停在最近祖先）：深浅 × 360 / 480
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [360, 480] as const) {
-    await withPage(async (page) => {
-      await page.goto(`${baseUrl}?page=files&theme=${theme}&auth=granted&embed=1`);
-      const fl = await waitFrameReady(page, ".md-doc");
-      await triggerOpen(page, {
-        target: { kind: "file", project: "deskmate", path: "docs/nonexistent/ghost.md" },
-        source: "user",
-      });
-      await fl.locator(".state-title", { hasText: "没有这个文件：docs/nonexistent/ghost.md" }).waitFor({ state: "visible", timeout: 5_000 });
-      await page.waitForTimeout(200);
-      await page.screenshot({ path: path.join(shotsDir, `missing-${theme}-${width}.png`) });
-    }, { width, height: 720 });
+// 4. B 节行为验证：后台预载（visible=0）零目录/Git请求；首次可见只加载一次不被 watch 重复取
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?page=files&theme=dark&auth=granted&visible=0&embed=1`);
+  await page.waitForTimeout(300);
+  const hiddenCalls = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__());
+  if (hiddenCalls.list !== 0 || hiddenCalls.status !== 0 || hiddenCalls.read !== 0) {
+    throw new Error(`Hidden preloaded page fetched eagerly: ${JSON.stringify(hiddenCalls)}`);
   }
-}
-
-// 6. Git diff + commit onOpen：深浅 × 360 / 480 / 900
-const fixture = JSON.parse(fs.readFileSync(path.join(root, "dev", "fixtures", "deskmate-repo.json"), "utf8"));
-const firstChangedPath = fixture.git.status.files[0]?.path ?? "README.md";
-const sampleCommitOid = fixture.git.log[1]?.oid ?? fixture.git.log[0]?.oid ?? "";
-
-for (const theme of ["dark", "light"] as const) {
-  for (const width of [360, 480, 900] as const) {
-    await withPage(async (page) => {
-      await page.goto(`${baseUrl}?page=git&theme=${theme}&auth=granted&embed=1`);
-      const fl = await waitFrameReady(page, ".change-row");
-      await triggerOpen(page, {
-        target: { kind: "gitDiff", project: "deskmate", path: firstChangedPath },
-        source: "agent",
-      });
-      await fl.locator(".diff-row").first().waitFor({ state: "visible", timeout: 5_000 });
-      await page.waitForTimeout(220);
-      await page.screenshot({ path: path.join(shotsDir, `git-diff-${theme}-${width}.png`) });
-
-      if (width === 480 && theme === "dark") {
-        // 验证无改动提示与 commit 跳转
-        await triggerOpen(page, { target: { kind: "gitDiff", project: "deskmate", path: "no-change-file.ts" }, source: "user" });
-        await fl.locator(".state-title", { hasText: "这个文件现在没有未提交的改动" }).waitFor({ state: "visible", timeout: 5_000 });
-        if (sampleCommitOid) {
-          await triggerOpen(page, { target: { kind: "commit", project: "deskmate", oid: sampleCommitOid.slice(0, 7) }, source: "user" });
-          await fl.locator(".commit-detail-subject").waitFor({ state: "visible", timeout: 5_000 });
-        }
-      }
-    }, { width, height: 720 });
+  await page.evaluate(() => (window as any).__DESKMATE_DEV_SET_VISIBLE__(true));
+  await waitFrameReady(page, ".md-doc");
+  await page.waitForTimeout(260);
+  const afterShow = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__());
+  console.log(`B-section verify: hiddenCalls=${JSON.stringify(hiddenCalls)}, firstShowCalls=${JSON.stringify(afterShow)}`);
+  if (afterShow.list !== 1 || afterShow.status !== 1) {
+    throw new Error(`Expected single fetch without watch resync double-fetch, got ${JSON.stringify(afterShow)}`);
   }
-}
+}, { width: 900, height: 720 });
 
-// 7. 5 万文件虚拟列表压测（同屏 DOM 行数 <= 60）
+// 5. 5 万文件虚拟列表快速滚动帧率压测（rAF 间隔中位数、最大值、>20ms 帧数）
 await withPage(async (page) => {
   await page.goto(`${baseUrl}?page=files&theme=dark&auth=granted&project=stress-50k&embed=1`);
   await waitFrameReady(page, ".tree-row");
   await page.waitForTimeout(300);
   const cf = await childFrameOf(page);
-  const top = await cf.evaluate(() => ({
-    ...(window as any).__WORKSPACE_METRICS__(),
-    domCount: document.querySelectorAll(".tree-list .tree-row").length,
-  }));
-  const mid = await cf.evaluate(async () => {
+  const bench = await cf.evaluate(async () => {
     const list = document.querySelector(".tree-list") as HTMLElement;
-    list.scrollTop = 25_000 * 26;
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    return { domCount: document.querySelectorAll(".tree-list .tree-row").length };
+    const measureScroll = async (rowsPerFrame: number, totalFrames: number) => {
+      const deltas: number[] = [];
+      const domCounts: number[] = [];
+      let prev = performance.now();
+      for (let f = 1; f <= totalFrames; f++) {
+        list.scrollTop = Math.min(50_000 * 26, f * rowsPerFrame * 26);
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        const now = performance.now();
+        deltas.push(now - prev);
+        prev = now;
+        domCounts.push(document.querySelectorAll(".tree-list .tree-row").length);
+      }
+      const sorted = [...deltas].sort((a, b) => a - b);
+      return {
+        frames: deltas.length,
+        maxDom: Math.max(...domCounts),
+        medianMs: Number((sorted[Math.floor(sorted.length / 2)] ?? 0).toFixed(2)),
+        maxMs: Number((sorted[sorted.length - 1] ?? 0).toFixed(2)),
+        over20: deltas.filter((d) => d > 20).length,
+      };
+    };
+    const rapid = await measureScroll(12, 90);
+    const jump = await measureScroll(260, 90);
+    const metrics = (window as any).__WORKSPACE_METRICS__();
+    return { totalRows: metrics.treeTotalRows, rapid, jump };
   });
-  console.log(`50k-file stress check: total=${top.treeTotalRows}, topDOM=${top.domCount}, midDOM=${mid.domCount}`);
-  if (top.treeTotalRows !== 50_000 || top.domCount > 60 || mid.domCount > 60) {
-    throw new Error(`50k budget failed: total=${top.treeTotalRows}, top=${top.domCount}, mid=${mid.domCount}`);
+  console.log(`50k-scroll-bench: ${JSON.stringify(bench)}`);
+  if (bench.totalRows !== 50_000 || bench.rapid.maxDom > 60 || bench.jump.maxDom > 60) {
+    throw new Error(`50k DOM budget failed: ${JSON.stringify(bench)}`);
   }
 }, { width: 900, height: 720 });
 

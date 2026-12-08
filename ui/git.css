@@ -230,6 +230,7 @@
 }
 .upstream-card-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upstream-card-hint { font-size: 11px; color: var(--muted-foreground); line-height: 1.45; }
+.upstream-card.is-diverged .upstream-card-hint { color: var(--warn-ink, var(--warn)); }
 
 .remote-refs-list {
   max-height: 116px;

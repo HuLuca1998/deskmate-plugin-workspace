@@ -155,6 +155,8 @@
       let authMode = params.get("auth") === "denied" ? "denied" : "granted";
       const initialProject = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
+      const failMode = params.get("fail") || "";
+      const withConflict = params.get("conflict") === "1";
 
       const shell = document.getElementById("shell");
       const panelEl = document.querySelector(".host-panel");
@@ -163,6 +165,49 @@
       if (embed) shell.classList.add("is-embed");
 
       const fixture = await fetch("./fixtures/deskmate-repo.json").then((r) => r.json());
+
+      // 注入一张带透明通道的示例 PNG（64×64 棋盘测试）与示例 CSV、冲突文件供预览与截图覆盖
+      function makeSamplePngDataUrl() {
+        const c = document.createElement("canvas");
+        c.width = 128; c.height = 96;
+        const g = c.getContext("2d");
+        if (g) {
+          g.fillStyle = "#5b6bff";
+          g.beginPath(); g.arc(46, 48, 28, 0, Math.PI * 2); g.fill();
+          g.fillStyle = "rgba(79, 208, 139, 0.85)";
+          g.beginPath(); g.arc(82, 48, 28, 0, Math.PI * 2); g.fill();
+        }
+        return c.toDataURL("image/png");
+      }
+      fixture.files["assets/sample-alpha.png"] = { binary: true, size: 2480, dataUrl: makeSamplePngDataUrl() };
+      fixture.files["assets/metrics.csv"] = {
+        binary: false, size: 240, truncated: false,
+        text: "module,throughput,p95_ms,status\nfs.watch,65000/s,0.16,ok\ngit.status,1240/s,14.2,ok\ntree.virtual,50000 rows,3.8,ok\ndiff.parse,64 KB,6.4,ok\n",
+      };
+      if (withConflict) {
+        fixture.git.status = {
+          branch: { ...fixture.git.status.branch, upstream: "origin/main", ahead: 1, behind: 2 },
+          files: [
+            { path: "server/src/plugins/plugin-api.ts", x: "U", y: "U", kind: "unmerged" },
+            ...fixture.git.status.files,
+          ],
+        };
+        fixture.git.diffs["unstaged:server/src/plugins/plugin-api.ts"] = {
+          truncated: false,
+          patch: [
+            "diff --cc server/src/plugins/plugin-api.ts",
+            "index 8a1f2c0,4b7e911..0000000",
+            "@@@ -12,6 -12,6 +12,11 @@@ export function pushEvent(sub, ev) {",
+            "   if (sub.closed) return;",
+            "++<<<<<<< HEAD",
+            " +  enqueueBounded(sub, ev, 256 * 1024);",
+            "++=======",
+            "+   enqueueBounded(sub, ev, 512 * 1024);",
+            "++>>>>>>> origin/main",
+            "   sub.lastSeq = ev.seq;",
+          ].join("\n"),
+        };
+      }
 
       let stressEntriesCache = null;
       function getStressEntries() {
@@ -351,6 +396,7 @@
             async status(project) {
               callCounts.status++;
               ensureGranted(project);
+              if (failMode === "status") throw apiErr(50211, "err.git.failed", { detail: "fatal: index.lock exists" });
               return project === "stress-50k" ? { branch: { head: "bench" }, files: [] } : fixture.git.status;
             },
             async log(project, opts = {}) {
