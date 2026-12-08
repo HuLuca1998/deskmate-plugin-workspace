@@ -1,17 +1,19 @@
 {
   "id": "workspace",
   "name": "工作区",
-  "description": "只读浏览项目文件树与代码预览，查看 Git 分支、改动、行内 Diff、提交历史、工作树与 Stash。",
-  "version": "0.1.0",
+  "description": "只读浏览项目文件树与代码预览，查看 Git 分支、改动、行内 Diff、提交历史、工作树与 Stash；对话里点文件在右侧打开，agent 可以替你打开文件和改动。",
+  "version": "0.2.0",
   "engines": {
-    "deskmate": "^1.7"
+    "deskmate": "^1.8"
   },
+  "main": "dist/main.js",
   "ui": "dist/ui",
   "permissions": {
     "workspace": {
       "files": "read",
       "git": "read"
-    }
+    },
+    "tools": true
   },
   "contributes": {
     "menu": [
@@ -29,9 +31,18 @@
       }
     ],
     "opens": [
-      { "kind": "file" },
-      { "kind": "gitDiff" },
-      { "kind": "commit" }
+      {
+        "kind": "file",
+        "menu": "files"
+      },
+      {
+        "kind": "gitDiff",
+        "menu": "git"
+      },
+      {
+        "kind": "commit",
+        "menu": "git"
+      }
     ],
     "settings": {
       "fields": [

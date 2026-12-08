@@ -1,6 +1,6 @@
 {
   "name": "@deskmate-plugins/workspace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Deskmate 工作区插件只读版：文件树、代码与图片预览、Git 状态、行内 Diff 与提交历史",
   "type": "module",

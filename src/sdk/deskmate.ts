@@ -1,5 +1,5 @@
 /**
- * Deskmate 插件接口 1.7.0 类型定义与连接桥。
+ * Deskmate 插件接口 1.8.0 类型定义与连接桥。
  * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
  */
 
@@ -152,7 +152,40 @@ export interface WorkspaceGitApi {
   ): Promise<{ patch: string; truncated: boolean }>;
 }
 
+/** 「打开」的目标（插件接口 1.8）：路径是项目内相对路径 */
+export type OpenTarget =
+  | { kind: "file"; project: string; path: string; line?: number }
+  | { kind: "gitDiff"; project: string; path: string }
+  | { kind: "commit"; project: string; oid: string }
+  | { kind: "branch"; project: string; name: string };
+
+/** 宿主交给页面的一次「打开」。follow 是 agent 干活时顺带碰到的：跟不跟由页面定 */
+export interface OpenEvent {
+  target: OpenTarget;
+  source: "user" | "agent" | "follow";
+}
+
+export interface ToolCallInfo {
+  origin?: { session: string; project: string };
+}
+
+export interface PluginToolSpec {
+  name: string;
+  title?: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  effect?: "read" | "local" | "outward";
+  run(args: Record<string, unknown>, call: ToolCallInfo): unknown;
+}
+
 export interface PluginContext {
+  /** 请宿主把目标开到对话右边；file、gitDiff 的 path 可给项目根里的绝对路径，回来的是转好的目标 */
+  open(target: OpenTarget, opts?: { session?: string; source?: "agent" | "follow" }): Promise<OpenTarget>;
+  /** 只在页面里有：宿主交来要打开的目标 */
+  onOpen(fn: (event: OpenEvent) => void): () => void;
+  tools: { register(tools: PluginToolSpec[]): Promise<void> };
+  broadcast(topic: string, data: unknown): Promise<void>;
+  onMessage(topic: string, fn: (data: unknown) => void): () => void;
   id: string;
   apiVersion: string;
   api?: {
