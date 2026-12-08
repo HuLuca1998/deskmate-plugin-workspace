@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { WorkspaceInvalidation } from "../sdk/deskmate.ts";
+import { classifyGitStatus } from "./git-status.ts";
+import {
+  formatWorktreeSummary,
+  hasMoreCommitPages,
+  partitionRefs,
+  planGitInvalidation,
+  resolveSelectedDiffTarget,
+  sectionLabel,
+} from "./git-view.ts";
+
+function makeNotice(overrides: Partial<WorkspaceInvalidation> = {}): WorkspaceInvalidation {
+  return {
+    project: "p1",
+    epoch: 1,
+    seq: 1,
+    invalidatedDirs: [],
+    invalidatedFiles: [],
+    dirsOnly: false,
+    git: { worktree: false, shared: false },
+    resyncRequired: false,
+    ...overrides,
+  };
+}
+
+describe("git-view 纯逻辑", () => {
+  it("planGitInvalidation 仅依据 resyncRequired、git.worktree/shared 与当前文件路径规划刷新", () => {
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ git: { worktree: true, shared: false } }), "src/a.ts"),
+      { reloadGit: true, reloadSelectedDiff: false },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ git: { worktree: false, shared: true } }), null),
+      { reloadGit: true, reloadSelectedDiff: false },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ resyncRequired: true }), "src/a.ts"),
+      { reloadGit: true, reloadSelectedDiff: false },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ invalidatedFiles: ["/src/a.ts"] }), "src/a.ts"),
+      { reloadGit: false, reloadSelectedDiff: true },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ invalidatedFiles: ["src/other.ts"] }), "src/a.ts"),
+      { reloadGit: false, reloadSelectedDiff: false },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ dirsOnly: true }), "src/a.ts"),
+      { reloadGit: false, reloadSelectedDiff: true },
+    );
+    assert.deepEqual(
+      planGitInvalidation(makeNotice({ dirsOnly: true }), null),
+      { reloadGit: false, reloadSelectedDiff: false },
+    );
+  });
+
+  it("resolveSelectedDiffTarget 优先保持同路径同分组的旧选中项，否则回退首项", () => {
+    const classified = classifyGitStatus({
+      branch: { head: "main" },
+      files: [
+        { path: "src/a.ts", x: "M", y: "M", kind: "changed" },
+        { path: "src/b.ts", origPath: "src/old.ts", x: "R", y: ".", kind: "renamed" },
+        { path: "new.md", x: "?", y: "?", kind: "untracked" },
+      ],
+    });
+
+    // 同路径但在 unstaged，必须精确保持 unstaged 分组
+    assert.deepEqual(
+      resolveSelectedDiffTarget(classified, { path: "src/a.ts", section: "unstaged" }),
+      { path: "src/a.ts", section: "unstaged" },
+    );
+
+    // 选中已重命名项时保留 origPath
+    assert.deepEqual(
+      resolveSelectedDiffTarget(classified, { path: "src/b.ts", section: "staged" }),
+      { path: "src/b.ts", section: "staged", origPath: "src/old.ts" },
+    );
+
+    // 旧选中项已消失，回退到全部改动第一项（staged 的 src/a.ts）
+    assert.deepEqual(
+      resolveSelectedDiffTarget(classified, { path: "gone.ts", section: "unstaged" }),
+      { path: "src/a.ts", section: "staged" },
+    );
+
+    // 工作区干净时返回 null
+    assert.equal(resolveSelectedDiffTarget(classifyGitStatus(null), null), null);
+  });
+
+  it("sectionLabel、partitionRefs、formatWorktreeSummary 与 hasMoreCommitPages 返回准确结果", () => {
+    assert.equal(sectionLabel("staged"), "暂存区");
+    assert.equal(sectionLabel("unstaged"), "工作区");
+    assert.equal(sectionLabel("untracked"), "未跟踪");
+    assert.equal(sectionLabel("unmerged"), "冲突");
+
+    const part = partitionRefs([
+      { name: "main", remote: false, oid: "111", current: true },
+      { name: "origin/main", remote: true, oid: "111", current: false },
+      { name: "feat/x", remote: false, oid: "222", current: false },
+    ]);
+    assert.deepEqual(part.local.map((r) => r.name), ["main", "feat/x"]);
+    assert.deepEqual(part.remote.map((r) => r.name), ["origin/main"]);
+
+    assert.deepEqual(
+      formatWorktreeSummary({
+        path: "/repo",
+        branch: "main",
+        detached: false,
+        bare: false,
+        locked: true,
+        prunable: false,
+      }),
+      { title: "main", flags: ["锁定"] },
+    );
+    assert.deepEqual(
+      formatWorktreeSummary({
+        path: "/wt",
+        head: "abcdef123456",
+        detached: true,
+        bare: false,
+        locked: false,
+        prunable: true,
+      }),
+      { title: "游离 abcdef1", flags: ["可清理"] },
+    );
+    assert.deepEqual(
+      formatWorktreeSummary({
+        path: "/bare",
+        detached: false,
+        bare: true,
+        locked: false,
+        prunable: false,
+      }),
+      { title: "bare", flags: ["bare"] },
+    );
+
+    assert.equal(hasMoreCommitPages(false, 30, 30), true);
+    assert.equal(hasMoreCommitPages(false, 29, 30), false);
+    assert.equal(hasMoreCommitPages(true, 30, 30), false);
+  });
+});

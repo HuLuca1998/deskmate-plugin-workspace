@@ -1,0 +1,59 @@
+{
+  "id": "workspace",
+  "name": "工作区",
+  "description": "只读浏览项目文件树与代码预览，查看 Git 分支、改动、行内 Diff、提交历史、工作树与 Stash。",
+  "version": "0.1.0",
+  "engines": {
+    "deskmate": "^1.7"
+  },
+  "ui": "dist/ui",
+  "permissions": {
+    "workspace": {
+      "files": "read",
+      "git": "read"
+    }
+  },
+  "contributes": {
+    "menu": [
+      {
+        "id": "files",
+        "title": "文件",
+        "icon": "folder",
+        "page": "files.html"
+      },
+      {
+        "id": "git",
+        "title": "Git",
+        "icon": "git-branch",
+        "page": "git.html"
+      }
+    ],
+    "opens": [
+      { "kind": "file" },
+      { "kind": "gitDiff" },
+      { "kind": "commit" }
+    ],
+    "settings": {
+      "fields": [
+        {
+          "key": "showIgnored",
+          "type": "toggle",
+          "label": "显示被 Git 忽略的文件",
+          "default": false
+        },
+        {
+          "key": "showHidden",
+          "type": "toggle",
+          "label": "显示点开头的隐藏文件",
+          "default": true
+        },
+        {
+          "key": "wordWrap",
+          "type": "toggle",
+          "label": "代码预览自动换行",
+          "default": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,209 @@
+import type { DiffRow, ParsedDiff } from "../core/diff.ts";
+import { formatRelativeTime, shortOid } from "../core/format.ts";
+import { sectionLabel, type SelectedDiffTarget } from "../core/git-view.ts";
+import type { WorkspaceCommit } from "../sdk/deskmate.ts";
+import { el, icon, iconButton } from "./icons.ts";
+import { buildEmptyCard } from "./project-bar.ts";
+import { VirtualList } from "./virtual-list.ts";
+
+const DIFF_ROW_HEIGHT = 22;
+
+function renderDiffRowEl(row: DiffRow): HTMLElement {
+  const node = el("div", `diff-row is-${row.kind}`);
+  if (row.kind === "hunk" || row.kind === "meta") {
+    node.appendChild(el("span", "diff-hunk-text mono", row.text));
+    return node;
+  }
+
+  const oldLn = el("span", "diff-ln mono", row.oldLine !== null ? String(row.oldLine) : "");
+  const newLn = el("span", "diff-ln mono", row.newLine !== null ? String(row.newLine) : "");
+  const sign = el(
+    "span",
+    "diff-sign mono",
+    row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ",
+  );
+  const code = el("span", "diff-code mono");
+  if (row.spans && row.spans.length > 0) {
+    for (const sp of row.spans) {
+      if (sp.changed) {
+        code.appendChild(el("span", row.kind === "del" ? "d-hi-del" : "d-hi-add", sp.text));
+      } else {
+        code.appendChild(document.createTextNode(sp.text));
+      }
+    }
+  } else {
+    code.textContent = row.text || " ";
+  }
+
+  node.append(oldLn, newLn, sign, code);
+  return node;
+}
+
+/**
+ * Git 页面右侧详情面板：负责行内 Diff 虚拟滚动视图、空态/错误态与提交详情卡。
+ */
+export class GitDetailView {
+  readonly rootEl: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly metaEl: HTMLElement;
+  private readonly bannerEl: HTMLElement;
+  private readonly bodyEl: HTMLElement;
+
+  private diffVList: VirtualList<DiffRow> | null = null;
+  private diffScrollEl: HTMLElement | null = null;
+
+  constructor(onBack: () => void) {
+    this.rootEl = el("section", "git-right");
+    this.rootEl.setAttribute("aria-label", "改动详情与行内 Diff");
+
+    const head = el("div", "diff-head");
+    const backBtn = iconButton("arrow-left", "返回列表", onBack);
+    backBtn.classList.add("narrow-only");
+    this.titleEl = el("div", "diff-title mono");
+    this.metaEl = el("div", "diff-meta");
+    head.append(backBtn, this.titleEl, this.metaEl);
+
+    this.bannerEl = el("div", "warn-strip");
+    this.bannerEl.hidden = true;
+    this.bodyEl = el("div", "diff-body");
+    this.rootEl.append(head, this.bannerEl, this.bodyEl);
+  }
+
+  dispose(): void {
+    this.disposeDiffVList();
+  }
+
+  private disposeDiffVList(): void {
+    if (this.diffVList) {
+      this.diffVList.dispose();
+      this.diffVList = null;
+    }
+    this.diffScrollEl = null;
+  }
+
+  showTargetHeader(target: SelectedDiffTarget): void {
+    this.titleEl.textContent = target.origPath
+      ? `${target.origPath} → ${target.path}`
+      : target.path;
+    this.metaEl.replaceChildren(el("span", "diff-pill", sectionLabel(target.section)));
+    this.bannerEl.hidden = true;
+  }
+
+  renderDiffError(target: SelectedDiffTarget, message: string): void {
+    this.disposeDiffVList();
+    this.bodyEl.replaceChildren(
+      buildEmptyCard({
+        iconName: "alert",
+        title: "无法获取 Diff",
+        desc: message,
+        meta: target.path,
+      }),
+    );
+  }
+
+  renderDiff(
+    target: SelectedDiffTarget | null,
+    parsed: ParsedDiff | null,
+    truncated: boolean,
+  ): void {
+    if (!target || !parsed) {
+      this.disposeDiffVList();
+      this.titleEl.textContent = "选择一项改动查看行内 Diff";
+      this.metaEl.replaceChildren();
+      this.bannerEl.hidden = true;
+      this.bodyEl.replaceChildren(
+        buildEmptyCard({
+          iconName: "git-diff",
+          title: "行内 Diff 预览",
+          desc: "在左侧改动列表中选择任意暂存、未暂存或未跟踪文件，即可在此审阅逐行差异。",
+        }),
+      );
+      return;
+    }
+
+    this.metaEl.replaceChildren(
+      el("span", "diff-pill", sectionLabel(target.section)),
+      el("span", "stat-add mono", `+${parsed.additions}`),
+      el("span", "stat-del mono", `−${parsed.deletions}`),
+    );
+
+    if (truncated) {
+      this.bannerEl.hidden = false;
+      this.bannerEl.replaceChildren(
+        icon("alert", "ic-sm"),
+        el("span", "", "补丁体积超出上限，已截断展示前段内容。"),
+      );
+    } else {
+      this.bannerEl.hidden = true;
+    }
+
+    if (parsed.binary) {
+      this.disposeDiffVList();
+      this.bodyEl.replaceChildren(
+        buildEmptyCard({
+          iconName: "file",
+          title: "二进制文件改动",
+          desc: "二进制文件不展示文本行内差异。",
+          meta: target.path,
+        }),
+      );
+      return;
+    }
+
+    if (parsed.empty) {
+      this.disposeDiffVList();
+      this.bodyEl.replaceChildren(
+        buildEmptyCard({
+          iconName: "git-diff",
+          title: "无文本差异内容",
+          desc: "可能是文件权限变化、纯重命名或空文件。",
+          meta: target.path,
+        }),
+      );
+      return;
+    }
+
+    if (!this.diffScrollEl || !this.diffVList) {
+      this.disposeDiffVList();
+      const scroller = el("div", "diff-scroll");
+      this.bodyEl.replaceChildren(scroller);
+      this.diffScrollEl = scroller;
+      this.diffVList = new VirtualList<DiffRow>({
+        container: scroller,
+        rowHeight: DIFF_ROW_HEIGHT,
+        overscan: 8,
+        renderRow: (row) => renderDiffRowEl(row),
+      });
+    }
+    this.diffVList.setItems(parsed.rows, false);
+  }
+
+  renderCommit(commit: WorkspaceCommit): void {
+    this.disposeDiffVList();
+    this.bannerEl.hidden = true;
+    this.titleEl.textContent = `提交 ${shortOid(commit.oid)}`;
+    this.metaEl.replaceChildren(el("span", "diff-pill", "只读"));
+
+    const card = el("div", "commit-detail");
+    card.appendChild(el("h3", "commit-detail-subject", commit.subject || "(无提交说明)"));
+
+    const grid = el("dl", "commit-detail-grid");
+    const addField = (k: string, v: string, mono = false) => {
+      grid.append(el("dt", "", k), el("dd", mono ? "mono" : "", v));
+    };
+    addField("完整哈希", commit.oid, true);
+    addField("作者", `${commit.author} <${commit.email}>`);
+    addField(
+      "提交时间",
+      `${new Date(commit.time * 1000).toLocaleString()}（${formatRelativeTime(commit.time)}）`,
+    );
+    addField(
+      "父提交",
+      commit.parents.length > 0 ? commit.parents.map(shortOid).join(" · ") : "初始提交",
+      true,
+    );
+
+    card.appendChild(grid);
+    this.bodyEl.replaceChildren(card);
+  }
+}

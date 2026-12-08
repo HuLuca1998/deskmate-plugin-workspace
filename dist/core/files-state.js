@@ -1,0 +1,51 @@
+import { isPreviewImage } from "./format.js";
+import { computeLineStates, detectLanguage } from "./highlight.js";
+export const TREE_MIN_WIDTH = 180;
+export const TREE_MAX_WIDTH = 360;
+export const TREE_DEFAULT_WIDTH = 240;
+export const SIBLING_MENU_LIMIT = 120;
+/** 根据拖拽水平偏移（树在右侧，向左拖变宽）裁剪文件树面板宽度至 [180, 360]。 */
+export function clampTreeWidth(startWidth, deltaX) {
+    return Math.max(TREE_MIN_WIDTH, Math.min(TREE_MAX_WIDTH, startWidth + deltaX));
+}
+/** 计算面包屑同级弹层的水平左坐标，保证不超出视口左右边界。 */
+export function clampPopoverLeft(anchorLeft, viewportWidth, popoverWidth = 240, margin = 8) {
+    return Math.max(margin, Math.min(viewportWidth - popoverWidth, anchorLeft));
+}
+/** 根据行类型、展开状态与路径推导应显示的图标类别。 */
+export function classifyTreeItemIcon(row) {
+    if (row.kind === "dir")
+        return row.expanded ? "folder-open" : "folder";
+    if (isPreviewImage(row.path))
+        return "file-image";
+    return detectLanguage(row.path) === "plain" ? "file" : "file-code";
+}
+/** 首次进入项目时优先选 README，其次选第一个普通文件。 */
+export function pickInitialFile(rows) {
+    return (rows.find((r) => r.kind === "file" && /^readme/i.test(r.name)) ??
+        rows.find((r) => r.kind === "file"));
+}
+/** 过滤面包屑同级菜单项（隐藏 .git 目录并按上限截断）。 */
+export function filterSiblingEntries(entries, limit = SIBLING_MENU_LIMIT) {
+    const visible = entries.filter((e) => !(e.name === ".git" && e.kind === "dir"));
+    return {
+        items: visible.slice(0, limit),
+        total: visible.length,
+        truncated: visible.length > limit,
+    };
+}
+/** 构造图片预览 URL；刷新时自动按是否已有查询参数拼缓存破坏时间戳。 */
+export function buildImageContentUrl(baseUrl, cacheBustTs) {
+    if (!baseUrl || cacheBustTs === undefined)
+        return baseUrl;
+    const sep = baseUrl.includes("?") ? "&" : "?";
+    return `${baseUrl}${sep}t=${cacheBustTs}`;
+}
+/** 统一文本换行符并预扫描跨行块注释状态与行号位数。 */
+export function prepareTextPreview(relPath, text) {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const lang = detectLanguage(relPath);
+    const lineStates = computeLineStates(lines, lang);
+    const gutterDigits = String(Math.max(1, lines.length)).length;
+    return { lines, lineStates, lang, gutterDigits };
+}

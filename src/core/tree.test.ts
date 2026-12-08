@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { classifyGitStatus } from "./git-status.ts";
+import {
+  computeVirtualWindow,
+  FileTreeStore,
+  isPathIgnoredByRules,
+  parseGitIgnore,
+} from "./tree.ts";
+
+describe("FileTreeStore 懒展开与扁平化", () => {
+  it("目录首次展开才要求加载，折叠和二次展开直接复用缓存", () => {
+    const store = new FileTreeStore();
+    store.setListing("", {
+      truncated: false,
+      entries: [
+        { name: "src", kind: "dir" },
+        { name: "README.md", kind: "file", size: 128 },
+      ],
+    });
+
+    const first = store.toggleDir("src");
+    assert.deepEqual(first, { expanded: true, needsLoad: true });
+
+    store.setListing("src", {
+      truncated: false,
+      entries: [{ name: "main.ts", kind: "file", size: 256 }],
+    });
+
+    const collapse = store.toggleDir("src");
+    assert.deepEqual(collapse, { expanded: false, needsLoad: false });
+
+    const reopen = store.toggleDir("src");
+    assert.deepEqual(reopen, { expanded: true, needsLoad: false });
+
+    const rows = store.flatten({ showIgnored: false, showHidden: true });
+    assert.deepEqual(
+      rows.map((r) => [r.path, r.depth, r.expanded]),
+      [
+        ["src", 0, true],
+        ["src/main.ts", 1, false],
+        ["README.md", 0, false],
+      ],
+    );
+  });
+
+  it("折叠目录包含改动时显示脏点，展开后取消目录脏点并着色子文件", () => {
+    const classified = classifyGitStatus({
+      branch: { head: "main" },
+      files: [
+        { path: "src/ui/app.ts", x: ".", y: "M", kind: "changed" },
+        { path: "src/core/new.ts", x: "?", y: "?", kind: "untracked" },
+      ],
+    });
+    const store = new FileTreeStore();
+    store.setListing("", {
+      truncated: false,
+      entries: [{ name: "src", kind: "dir" }],
+    });
+    store.setListing("src", {
+      truncated: false,
+      entries: [
+        { name: "core", kind: "dir" },
+        { name: "ui", kind: "dir" },
+      ],
+    });
+
+    // src 折叠时应透出 warn（warn 优先级高于 ok）
+    let rows = store.flatten({
+      fileDecorations: classified.fileDecorations,
+      dirtyDirs: classified.dirtyDirs,
+      showIgnored: false,
+      showHidden: true,
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.dirtyDot, "warn");
+
+    // 展开 src 后，src 自身不再显示折叠脏点，子目录各自带精确语义色脏点
+    store.toggleDir("src");
+    rows = store.flatten({
+      fileDecorations: classified.fileDecorations,
+      dirtyDirs: classified.dirtyDirs,
+      showIgnored: false,
+      showHidden: true,
+    });
+    assert.equal(rows.find((r) => r.path === "src")?.dirtyDot, undefined);
+    assert.equal(rows.find((r) => r.path === "src/core")?.dirtyDot, "ok");
+    assert.equal(rows.find((r) => r.path === "src/ui")?.dirtyDot, "warn");
+  });
+
+  it("按 showIgnored 和 .gitignore 规则过滤忽略文件，且始终隐藏 .git 目录", () => {
+    const rules = parseGitIgnore("node_modules/\n*.log\n!important.log\n");
+    assert.equal(isPathIgnoredByRules("node_modules", true, rules), true);
+    assert.equal(isPathIgnoredByRules("debug.log", false, rules), true);
+    assert.equal(isPathIgnoredByRules("important.log", false, rules), false);
+
+    const store = new FileTreeStore();
+    store.setListing("", {
+      truncated: false,
+      entries: [
+        { name: ".git", kind: "dir" },
+        { name: "node_modules", kind: "dir" },
+        { name: "debug.log", kind: "file", size: 10 },
+        { name: "important.log", kind: "file", size: 20 },
+        { name: "index.ts", kind: "file", size: 30 },
+      ],
+    });
+
+    const hiddenIgnored = store.flatten({
+      ignoreRules: rules,
+      showIgnored: false,
+      showHidden: true,
+    });
+    assert.deepEqual(
+      hiddenIgnored.map((r) => r.path),
+      ["important.log", "index.ts"],
+    );
+
+    const shownIgnored = store.flatten({
+      ignoreRules: rules,
+      showIgnored: true,
+      showHidden: true,
+    });
+    assert.deepEqual(
+      shownIgnored.map((r) => [r.path, r.ignored]),
+      [
+        ["node_modules", true],
+        ["debug.log", true],
+        ["important.log", false],
+        ["index.ts", false],
+      ],
+    );
+  });
+
+  it("expandAncestors 只返回尚未缓存的祖先目录", () => {
+    const store = new FileTreeStore();
+    store.setListing("", { truncated: false, entries: [{ name: "a", kind: "dir" }] });
+    const missing = store.expandAncestors("a/b/c.ts");
+    assert.deepEqual(missing, ["a", "a/b"]);
+    assert.equal(store.expanded.has("a"), true);
+    assert.equal(store.expanded.has("a/b"), true);
+  });
+});
+
+describe("FileTreeStore 缓存失效规划", () => {
+  it("局部失效只重取已展开目录和当前打开文件，未展开目录直接清缓存不发请求", () => {
+    const store = new FileTreeStore();
+    store.setListing("", { truncated: false, entries: [] });
+    store.toggleDir("src");
+    store.setListing("src", { truncated: false, entries: [] });
+    // docs 曾经加载过但已折叠
+    store.setListing("docs", { truncated: false, entries: [] });
+
+    const plan = store.planInvalidation(
+      {
+        project: "p1",
+        epoch: 1,
+        seq: 2,
+        invalidatedDirs: ["docs"],
+        invalidatedFiles: ["src/app.ts"],
+        dirsOnly: false,
+        git: { worktree: true, shared: false },
+        resyncRequired: false,
+      },
+      "src/app.ts",
+    );
+
+    assert.deepEqual(plan.reloadDirs, ["src"]);
+    assert.equal(plan.reloadOpenFile, true);
+    assert.equal(plan.reloadGit, true);
+    // 未展开的 docs 缓存应被作废，确保下次展开重新拉取
+    assert.equal(store.hasListing("docs"), false);
+  });
+
+  it("dirsOnly 批量失效且当前文件所在目录受影响时触发重读当前文件", () => {
+    const store = new FileTreeStore();
+    store.setListing("", { truncated: false, entries: [] });
+    store.toggleDir("src");
+    store.setListing("src", { truncated: false, entries: [] });
+
+    const plan = store.planInvalidation(
+      {
+        project: "p1",
+        epoch: 1,
+        seq: 3,
+        invalidatedDirs: ["src"],
+        invalidatedFiles: [],
+        dirsOnly: true,
+        git: { worktree: false, shared: false },
+        resyncRequired: false,
+      },
+      "src/main.ts",
+    );
+
+    assert.deepEqual(plan.reloadDirs, ["src"]);
+    assert.equal(plan.reloadOpenFile, true);
+    assert.equal(plan.reloadGit, false);
+  });
+
+  it("resyncRequired 清空全部缓存并要求整片重取已展开目录、当前文件与 Git", () => {
+    const store = new FileTreeStore();
+    store.setListing("", { truncated: false, entries: [] });
+    store.toggleDir("src");
+    store.toggleDir("src/ui");
+    store.setListing("src", { truncated: false, entries: [] });
+    store.setListing("src/ui", { truncated: false, entries: [] });
+
+    const plan = store.planInvalidation(
+      {
+        project: "p1",
+        epoch: 2,
+        seq: 0,
+        invalidatedDirs: [],
+        invalidatedFiles: [],
+        dirsOnly: false,
+        git: { worktree: false, shared: false },
+        resyncRequired: true,
+      },
+      "README.md",
+    );
+
+    assert.deepEqual(plan.reloadDirs, ["", "src", "src/ui"]);
+    assert.equal(plan.reloadOpenFile, true);
+    assert.equal(plan.reloadGit, true);
+    assert.equal(store.listings.size, 0);
+  });
+});
+
+describe("虚拟窗口预算（5 万文件）", () => {
+  it("5 万文件时 800px 视口同屏行数严格 <= 60 且滚动偏移准确", () => {
+    const winTop = computeVirtualWindow(50_000, 0, 800, 26, 4);
+    assert.equal(winTop.totalHeight, 50_000 * 26);
+    assert.equal(winTop.start, 0);
+    assert.ok(winTop.end - winTop.start <= 60, `got ${winTop.end - winTop.start}`);
+
+    const winMid = computeVirtualWindow(50_000, 25_000 * 26, 800, 26, 4);
+    assert.equal(winMid.start, 24_996);
+    assert.equal(winMid.offsetY, 24_996 * 26);
+    assert.ok(winMid.end - winMid.start <= 60, `got ${winMid.end - winMid.start}`);
+  });
+});

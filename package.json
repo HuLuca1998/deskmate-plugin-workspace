@@ -1,0 +1,18 @@
+{
+  "name": "@deskmate-plugins/workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Deskmate 工作区插件只读版：文件树、代码与图片预览、Git 状态、行内 Diff 与提交历史",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "build": "node scripts/build.ts",
+    "fixtures": "node scripts/export-fixtures.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "typescript": "^7.0.2"
+  }
+}
