@@ -374,8 +374,37 @@ body.is-resizing {
 .tone-danger { color: var(--destructive); }
 .tone-ignored { color: var(--muted-foreground); }
 
-.stat-add { color: var(--ok); font-weight: 600; }
-.stat-del { color: var(--destructive); font-weight: 600; }
+.stat-add { color: var(--ok-ink, var(--ok)); font-weight: 600; }
+.stat-del { color: var(--danger-ink, var(--destructive)); font-weight: 600; }
+
+/* 共用行内 Diff 滚动视图（Git 页与文件页「Git 改动」视图复用） */
+.diff-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  padding: 4px 0;
+}
+.diff-scroll .vlist-viewport { right: auto; min-width: 100%; width: max-content; }
+.diff-row {
+  display: flex;
+  align-items: baseline;
+  line-height: 22px;
+  font-size: 12px;
+  white-space: pre;
+  min-width: max-content;
+}
+.diff-row.is-hunk { background: var(--primary-soft); color: var(--primary); padding: 0 12px; font-size: 11px; font-weight: 500; }
+.diff-row.is-meta { background: var(--secondary); color: var(--muted-foreground); padding: 0 12px; font-size: 11px; font-style: italic; }
+.diff-row.is-add { background: var(--ok-soft); }
+.diff-row.is-del { background: var(--danger-soft); }
+.diff-ln { width: 38px; text-align: right; padding-right: 8px; color: var(--muted-foreground); font-size: 11px; flex-shrink: 0; user-select: none; }
+.diff-sign { width: 18px; text-align: center; font-weight: 700; flex-shrink: 0; user-select: none; }
+.diff-row.is-add .diff-sign { color: var(--ok-ink, var(--ok)); }
+.diff-row.is-del .diff-sign { color: var(--danger-ink, var(--destructive)); }
+.diff-code { padding-right: 16px; color: var(--foreground); tab-size: 2; user-select: text; }
+.d-hi-add { background: var(--ok-strong); border-radius: 3px; padding: 1px 0; }
+.d-hi-del { background: var(--danger-strong); border-radius: 3px; padding: 1px 0; }
 
 /* 细滚动条（仅主题变量） */
 ::-webkit-scrollbar { width: 7px; height: 7px; }

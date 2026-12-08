@@ -152,32 +152,17 @@ export function resolveSelectedDiffTarget(
   };
 }
 
-/** 改动分组到中文短标签的映射。 */
 export function sectionLabel(sec: ChangeSection): string {
-  switch (sec) {
-    case "staged":
-      return "暂存区";
-    case "unstaged":
-      return "工作区";
-    case "untracked":
-      return "未跟踪";
-    case "unmerged":
-      return "冲突";
-  }
+  return sec === "staged" ? "暂存区" : sec === "unstaged" ? "工作区" : sec === "untracked" ? "未跟踪" : "冲突";
 }
 
-/** 把引用列表拆分为本地分支与远程分支。 */
 export function partitionRefs(refs: readonly WorkspaceRef[]): PartitionedRefs {
   const local: WorkspaceRef[] = [];
   const remote: WorkspaceRef[] = [];
-  for (const r of refs) {
-    if (r.remote) remote.push(r);
-    else local.push(r);
-  }
+  for (const r of refs) (r.remote ? remote : local).push(r);
   return { local, remote };
 }
 
-/** 提取工作树展示标题与状态标签列表。 */
 export function formatWorktreeSummary(wt: WorkspaceWorktree): WorktreeSummary {
   const title = wt.branch ?? (wt.detached ? `游离 ${shortOid(wt.head)}` : "bare");
   const flags: string[] = [];
@@ -187,24 +172,37 @@ export function formatWorktreeSummary(wt: WorkspaceWorktree): WorktreeSummary {
   return { title, flags };
 }
 
-/** 判断提交历史是否还有下一页可加载。 */
-export function hasMoreCommitPages(
-  isSubdir: boolean,
-  fetchedCount: number,
-  pageSize: number,
-): boolean {
-  return !isSubdir && pageSize > 0 && fetchedCount >= pageSize;
+/** 判断工作树是否为当前打开的仓库工作树。 */
+export function isCurrentWorktree(wt: WorkspaceWorktree, repoRoot: string | undefined): boolean {
+  if (!repoRoot) return false;
+  const clean = (p: string) => p.replace(/\/+$/, "");
+  return clean(wt.path) === clean(repoRoot);
 }
 
-/**
- * 判断是否需要建立新的工作区监听：
- * 页面不可见时不监听；已在监听同一个项目时不重复退订再订阅，
- * 避免宿主 watch 成功后下发初始 resyncRequired 触发「重拉 → 重订 → 再 resync」死循环。
- */
-export function shouldStartWatch(
-  activeWatchedProject: string | null,
-  nextProject: string,
-  visible: boolean,
-): boolean {
-  return visible && activeWatchedProject !== nextProject;
+/** 生成线上栏上游卡的状态说明与是否分叉标记。 */
+export function describeUpstream(branch: {
+  upstream?: string;
+  ahead: number;
+  behind: number;
+}): { remoteName: string; diverged: boolean; hint: string } {
+  if (!branch.upstream) {
+    return { remoteName: "无上游", diverged: false, hint: "当前分支尚未关联上游跟踪分支" };
+  }
+  const slash = branch.upstream.indexOf("/");
+  const remoteName = slash > 0 ? branch.upstream.slice(0, slash) : "远端";
+  const diverged = branch.behind > 0 && branch.ahead > 0;
+  const hint = diverged
+    ? `分支已分叉（落后 ${branch.behind}、领先 ${branch.ahead}），建议先拉取合并`
+    : branch.behind > 0
+      ? `落后上游 ${branch.behind} 个提交，建议拉取同步`
+      : branch.ahead > 0
+        ? `领先上游 ${branch.ahead} 个提交，尚未推送`
+        : "已与上游分支同步";
+  return { remoteName, diverged, hint };
 }
+
+export const hasMoreCommitPages = (isSubdir: boolean, fetched: number, pageSize: number): boolean =>
+  !isSubdir && pageSize > 0 && fetched >= pageSize;
+
+export const shouldStartWatch = (active: string | null, next: string, visible: boolean): boolean =>
+  visible && active !== next;

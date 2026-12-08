@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 import type { WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { classifyGitStatus } from "./git-status.ts";
 import {
+  describeUpstream,
   formatWorktreeSummary,
   GitRefreshCoalescer,
   hasMoreCommitPages,
+  isCurrentWorktree,
   partitionRefs,
   planGitInvalidation,
   resolveSelectedDiffTarget,
@@ -180,5 +182,28 @@ describe("git-view 纯逻辑", () => {
     assert.equal(shouldStartWatch("p1", "p2", true), true);
     assert.equal(shouldStartWatch(null, "p1", false), false);
     assert.equal(shouldStartWatch("p1", "p2", false), false);
+  });
+
+  it("describeUpstream 与 isCurrentWorktree 准确识别分叉、同步状态与当前工作树", () => {
+    const div = describeUpstream({ upstream: "origin/main", ahead: 2, behind: 3 });
+    assert.equal(div.remoteName, "origin");
+    assert.equal(div.diverged, true);
+    assert.match(div.hint, /分叉/);
+
+    const synced = describeUpstream({ upstream: "origin/main", ahead: 0, behind: 0 });
+    assert.equal(synced.diverged, false);
+    assert.match(synced.hint, /已与上游/);
+
+    const none = describeUpstream({ ahead: 0, behind: 0 });
+    assert.equal(none.remoteName, "无上游");
+
+    assert.equal(
+      isCurrentWorktree({ path: "/repo/wt/", detached: false, bare: false, locked: false, prunable: false }, "/repo/wt"),
+      true,
+    );
+    assert.equal(
+      isCurrentWorktree({ path: "/repo/other", detached: false, bare: false, locked: false, prunable: false }, "/repo/wt"),
+      false,
+    );
   });
 });

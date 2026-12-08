@@ -1,27 +1,29 @@
 import { buildConflictDiff, buildUntrackedDiff, type ParsedDiff, parseUnifiedDiff } from "../core/diff.ts";
 import { formatApiError, shortOid } from "../core/format.ts";
 import { type ClassifiedGitStatus, classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage, summarizeBranch } from "../core/git-status.ts";
-import { GitRefreshCoalescer, hasMoreCommitPages, planGitInvalidation, resolveSelectedDiffTarget, type SelectedDiffTarget } from "../core/git-view.ts";
+import {
+  describeUpstream, GitRefreshCoalescer, hasMoreCommitPages, planGitInvalidation,
+  resolveSelectedDiffTarget, type SelectedDiffTarget,
+} from "../core/git-view.ts";
 import { findCommitByOid, pickGitDiffForPath } from "../core/open-follow.ts";
 import {
   connect, isNotGitRepoError, isNotGrantedError, type PluginContext,
-  type WorkspaceCommit, type WorkspaceInvalidation, type WorkspaceRef,
-  type WorkspaceRepo, type WorkspaceStash, type WorkspaceWorktree,
+  type WorkspaceCommit, type WorkspaceInvalidation, type WorkspaceNumstat,
+  type WorkspaceRef, type WorkspaceRepo, type WorkspaceStash, type WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
 import { GitDetailView } from "./git-detail.ts";
-import { ChangesListView, HistoryListView, renderBranchSummary, renderRefsList } from "./git-lists.ts";
+import { ChangesListView, HistoryListView, renderBranchSummary, renderLocalMeta, renderRemoteTop } from "./git-lists.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { bindWidthBreakpoint, currentSelectionText, WorkspacePageHost } from "./page-runtime.ts";
 import { buildStateView } from "./project-bar.ts";
 
-/** 与文件页和设计稿 E 对齐：≥ 640px 双栏并行，< 640px 单栏列表/详情切换。 */
+/** 设计稿 E：≥ 640px「本地 | 线上」两栏并排，< 640px 顶部两段切换。 */
 const NARROW_BREAKPOINT = 640;
-const LOG_PAGE_SIZE = 30;
+const LOG_PAGE_SIZE = 50;
 const COMMIT_SEARCH_BATCH = 200;
 const COMMIT_SEARCH_MAX_BATCHES = 5;
 
-type LeftTab = "changes" | "history" | "refs";
-
+type NarrowCol = "local" | "remote";
 const ctx: PluginContext = await connect();
 
 let repoInfo: WorkspaceRepo | null = null;
@@ -37,17 +39,16 @@ let stashError: string | undefined;
 let refs: WorkspaceRef[] = [];
 let worktrees: WorkspaceWorktree[] = [];
 let stashes: WorkspaceStash[] = [];
+let lastStagedNumstat: WorkspaceNumstat[] = [];
+let lastUnstagedNumstat: WorkspaceNumstat[] = [];
 
-let activeTab: LeftTab = "changes";
+let narrowCol: NarrowCol = "local";
 let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
-let narrowShowDetail = false;
+let detailOpen = false;
+let detailSide: "right" | "left" = "right";
 let selectedDiff: SelectedDiffTarget | null = null;
 let selectedCommit: WorkspaceCommit | null = null;
-let currentParsedDiff: ParsedDiff | null = null;
-let currentDiffTruncated = false;
 let diffToken = 0;
-let lastStagedNumstat: { path: string; origPath?: string; added: number | null; deleted: number | null }[] = [];
-let lastUnstagedNumstat: { path: string; origPath?: string; added: number | null; deleted: number | null }[] = [];
 
 const app = el("div", "app-shell");
 const topbar = el("header", "topbar git-topbar");
@@ -57,8 +58,10 @@ const topActions = el("div", "topbar-actions");
 const stage = el("main", "git-stage");
 const overlayStage = el("div", "overlay-stage");
 overlayStage.hidden = true;
-
 const refreshBtn = iconButton("refresh", "刷新 Git 状态、历史与分支", () => { if (host.currentProject) void host.reloadProject(true); });
+
+const wrapSettled = <T>(p: Promise<T>) =>
+  p.then((val) => ({ ok: true as const, val }), (err: unknown) => ({ ok: false as const, err }));
 
 const host = new WorkspacePageHost({
   ctx, overlayEl: overlayStage, emptyIcon: "git-branch",
@@ -71,9 +74,10 @@ const host = new WorkspacePageHost({
     stage.hidden = !ready; overlayStage.hidden = ready;
     topbarSep.hidden = !ready; branchSummaryEl.hidden = !ready;
   },
+  onProjectReset: () => { refreshCoalescer.cancel(); closeDetail(); },
   loadProject: async (projectId, keepSelection, token) => {
     if (!keepSelection) {
-      selectedDiff = null; selectedCommit = null; currentParsedDiff = null;
+      selectedDiff = null; selectedCommit = null; detailOpen = false;
       commits = []; hasMoreCommits = true;
       logError = refsError = wtError = stashError = undefined;
     }
@@ -84,42 +88,38 @@ const host = new WorkspacePageHost({
       if (host.isStale(token, projectId)) return "other";
       if (isNotGrantedError(err)) return "unauthorized";
       host.stopWatch(); host.setMode(isNotGitRepoError(err) ? "not-repo" : "error");
-      overlayStage.replaceChildren(
-        isNotGitRepoError(err)
-          ? buildStateView({ iconName: "git-branch", tone: "warn", title: "当前项目不是 Git 仓库", desc: "该目录不在任何 Git 工作树中，无法读取分支、改动与提交历史。" })
-          : buildStateView({
-            iconName: "alert", tone: "danger", title: "读取 Git 信息失败",
-            desc: formatApiError(err, "请稍后重试。"),
-            extra: [iconButton("refresh", "重试读取 Git 信息", () => void host.reloadProject(false))],
-          }),
-      );
+      overlayStage.replaceChildren(isNotGitRepoError(err)
+        ? buildStateView({ iconName: "git-branch", tone: "warn", title: "当前项目不是 Git 仓库", desc: "该目录不在任何 Git 工作树中，无法读取分支、改动与提交历史。" })
+        : buildStateView({
+          iconName: "alert", tone: "danger", title: "读取 Git 信息失败",
+          desc: formatApiError(err, "请稍后重试。"),
+          extra: [iconButton("refresh", "重试读取 Git 信息", () => void host.reloadProject(false))],
+        }));
       return "other";
     }
     try {
+      const sub = repoInfo.subdir;
+      const keepCount = keepSelection ? Math.max(LOG_PAGE_SIZE, commits.length) : LOG_PAGE_SIZE;
       const [statusRes, stagedStat, unstagedStat, logOut, refsOut, wtOut, stashOut] = await Promise.all([
         ctx.git.status(projectId),
         ctx.git.numstat(projectId, { staged: true }).catch(() => []),
         ctx.git.numstat(projectId, { staged: false }).catch(() => []),
-        repoInfo.subdir ? Promise.resolve({ ok: true as const, val: [] as WorkspaceCommit[] }) : ctx.git.log(projectId, { limit: LOG_PAGE_SIZE, skip: 0 }).then((val) => ({ ok: true as const, val }), (e) => ({ ok: false as const, err: e })),
-        repoInfo.subdir ? Promise.resolve({ ok: true as const, val: [] as WorkspaceRef[] }) : ctx.git.refs(projectId).then((val) => ({ ok: true as const, val }), (e) => ({ ok: false as const, err: e })),
-        repoInfo.subdir ? Promise.resolve({ ok: true as const, val: [] as WorkspaceWorktree[] }) : ctx.git.worktrees(projectId).then((val) => ({ ok: true as const, val }), (e) => ({ ok: false as const, err: e })),
-        repoInfo.subdir ? Promise.resolve({ ok: true as const, val: [] as WorkspaceStash[] }) : ctx.git.stashes(projectId).then((val) => ({ ok: true as const, val }), (e) => ({ ok: false as const, err: e })),
+        sub ? Promise.resolve({ ok: true as const, val: [] as WorkspaceCommit[] }) : wrapSettled(ctx.git.log(projectId, { limit: keepCount, skip: 0 })),
+        sub ? Promise.resolve({ ok: true as const, val: [] as WorkspaceRef[] }) : wrapSettled(ctx.git.refs(projectId)),
+        sub ? Promise.resolve({ ok: true as const, val: [] as WorkspaceWorktree[] }) : wrapSettled(ctx.git.worktrees(projectId)),
+        sub ? Promise.resolve({ ok: true as const, val: [] as WorkspaceStash[] }) : wrapSettled(ctx.git.stashes(projectId)),
       ]);
       if (host.isStale(token, projectId)) return "other";
-      lastStagedNumstat = stagedStat;
-      lastUnstagedNumstat = unstagedStat;
+      lastStagedNumstat = stagedStat; lastUnstagedNumstat = unstagedStat;
       classified = classifyGitStatus(statusRes, { stagedNumstat: stagedStat, unstagedNumstat: unstagedStat });
       branchInfo = summarizeBranch(statusRes);
       void ctx.broadcast(GIT_STATUS_TOPIC, { project: projectId, status: statusRes }).catch(() => {});
       commits = logOut.ok ? logOut.val : [];
       logError = logOut.ok ? undefined : formatApiError(logOut.err, "读取提交历史失败");
-      hasMoreCommits = logOut.ok && hasMoreCommitPages(repoInfo.subdir, commits.length, LOG_PAGE_SIZE);
-      refs = refsOut.ok ? refsOut.val : [];
-      refsError = refsOut.ok ? undefined : formatApiError(refsOut.err, "读取分支失败");
-      worktrees = wtOut.ok ? wtOut.val : [];
-      wtError = wtOut.ok ? undefined : formatApiError(wtOut.err, "读取工作树失败");
-      stashes = stashOut.ok ? stashOut.val : [];
-      stashError = stashOut.ok ? undefined : formatApiError(stashOut.err, "读取 Stash 失败");
+      hasMoreCommits = logOut.ok && hasMoreCommitPages(sub, commits.length, keepCount);
+      refs = refsOut.ok ? refsOut.val : []; refsError = refsOut.ok ? undefined : formatApiError(refsOut.err, "读取分支失败");
+      worktrees = wtOut.ok ? wtOut.val : []; wtError = wtOut.ok ? undefined : formatApiError(wtOut.err, "读取工作树失败");
+      stashes = stashOut.ok ? stashOut.val : []; stashError = stashOut.ok ? undefined : formatApiError(stashOut.err, "读取 Stash 失败");
     } catch (err) {
       if (host.isStale(token, projectId)) return "other";
       if (isNotGrantedError(err)) return "unauthorized";
@@ -131,29 +131,33 @@ const host = new WorkspacePageHost({
       }));
       return "other";
     }
-    renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
-    syncTabs(); renderLeftContent();
+    renderAll();
     return "ready";
   },
-  onDefaultAfterLoad: async () => {
-    const pick = resolveSelectedDiffTarget(classified, selectedDiff);
-    if (selectedCommit && activeTab === "history") detailView.renderCommit(selectedCommit);
-    else if (pick) await openDiff(pick);
-    else { selectedDiff = null; currentParsedDiff = null; detailView.renderDiff(null, null, false); }
+  onDefaultAfterLoad: async (_pid, keepSelection) => {
+    if (!keepSelection || !detailOpen) { closeDetail(); return; }
+    if (selectedCommit) detailView.renderCommit(selectedCommit);
+    else if (selectedDiff) {
+      const kept = resolveSelectedDiffTarget(classified, selectedDiff);
+      if (kept) await openDiff(kept, true);
+      else closeDetail();
+    }
   },
   onExecuteOpen: async (ev) => {
     if (ev.target.kind === "gitDiff") {
-      activeTab = "changes"; selectedCommit = null; syncTabs();
-      if (isNarrow) { narrowShowDetail = true; syncLayout(); }
+      selectedCommit = null; narrowCol = "local"; syncNarrowTabs();
       const hit = pickGitDiffForPath(classified, ev.target.path);
-      if (hit) await openDiff(hit);
-      else { selectedDiff = null; currentParsedDiff = null; renderLeftContent(); detailView.renderNoChanges(ev.target.path); }
+      if (hit) await openDiff(hit, false);
+      else { selectedDiff = null; changesView.setSelected(null); openDetail("right"); detailView.renderNoChanges(ev.target.path); }
     } else if (ev.target.kind === "commit") {
       await openCommitByOid(ev.target.oid);
     }
   },
-  onInvalidation: (projectId, notice) => handleInvalidation(projectId, notice),
-  onProjectReset: () => refreshCoalescer.cancel(),
+  onInvalidation: (projectId, notice) => {
+    if (projectId !== host.currentProject || host.mode !== "ready") return;
+    const plan = planGitInvalidation(notice, selectedDiff?.path ?? null);
+    refreshCoalescer.schedule({ worktree: plan.reloadWorktree, shared: plan.reloadShared, diff: plan.reloadSelectedDiff });
+  },
   readView: () => {
     if (host.mode !== "ready" || !host.currentProject) return null;
     const selection = currentSelectionText();
@@ -164,97 +168,127 @@ const host = new WorkspacePageHost({
   },
 });
 
-const leftPane = el("section", "git-left");
-leftPane.setAttribute("aria-label", "Git 列表");
-const segBar = el("div", "seg-bar");
-segBar.setAttribute("role", "tablist");
-
-const makeTabBtn = (tab: LeftTab, label: string, iconName: Parameters<typeof icon>[0]) => {
+// 窄屏（< 640px）顶部两段切换：本地 / 线上
+const narrowSeg = el("div", "seg-bar narrow-seg");
+narrowSeg.setAttribute("role", "tablist");
+const makeColBtn = (col: NarrowCol, label: string, ic: Parameters<typeof icon>[0]) => {
   const b = document.createElement("button");
   b.type = "button"; b.className = "seg-btn"; b.setAttribute("role", "tab");
   const badge = el("span", "seg-count mono"); badge.hidden = true;
-  b.append(icon(iconName, "ic-xs"), el("span", "", label), badge);
-  b.addEventListener("click", () => { activeTab = tab; narrowShowDetail = false; syncTabs(); syncLayout(); renderLeftContent(); });
+  b.append(icon(ic, "ic-xs"), el("span", "", label), badge);
+  b.addEventListener("click", () => { narrowCol = col; syncNarrowTabs(); syncLayout(); });
   return { btn: b, badge };
 };
+const tabLocal = makeColBtn("local", "本地", "git-diff");
+const tabRemote = makeColBtn("remote", "线上", "cloud");
+narrowSeg.append(tabLocal.btn, tabRemote.btn);
 
-const tabChanges = makeTabBtn("changes", "改动", "git-diff");
-const tabHistory = makeTabBtn("history", "历史", "git-commit");
-const tabRefs = makeTabBtn("refs", "分支", "git-branch");
-segBar.append(tabChanges.btn, tabHistory.btn, tabRefs.btn);
+// 主双栏舞台：左「本地」| 右「线上」
+const colsEl = el("div", "git-cols");
+const localCol = el("section", "git-col git-col-local");
+localCol.setAttribute("aria-label", "本地改动与分支");
+const localHead = el("div", "col-head");
+const localCountEl = el("span", "col-meta mono");
+localHead.append(el("span", "col-title", "本地"), localCountEl);
 
-const leftBody = el("div", "git-left-body");
-const refsBody = el("div", "git-refs-body");
 const changesView = new ChangesListView((target) => {
-  selectedCommit = null;
-  void openDiff(target);
-  if (isNarrow) { narrowShowDetail = true; syncLayout(); }
+  selectedCommit = null; historyView.setSelectedOid(null);
+  void openDiff(target, false);
 });
+const localMetaEl = el("div", "local-meta");
+localCol.append(localHead, changesView.rootEl, localMetaEl);
+
+const remoteCol = el("section", "git-col git-col-remote");
+remoteCol.setAttribute("aria-label", "线上与提交历史");
+const remoteHead = el("div", "col-head");
+const remoteNameEl = el("span", "col-meta mono");
+remoteHead.append(el("span", "col-title", "线上"), remoteNameEl);
+
+const remoteTopEl = el("div", "remote-top");
+const historyHead = el("div", "group-head history-section-head");
+const historyCountEl = el("span", "group-count mono");
+const historyTitleLeft = el("span", "group-title-with-ic");
+historyTitleLeft.append(icon("git-commit", "ic-xs"), el("span", "", "提交历史"));
+historyHead.append(historyTitleLeft, historyCountEl);
 const historyView = new HistoryListView(
   (commit) => {
     selectedCommit = commit; selectedDiff = null;
-    historyView.setSelectedOid(commit.oid);
-    detailView.renderCommit(commit); host.pushViewNow();
-    if (isNarrow) { narrowShowDetail = true; syncLayout(); }
+    changesView.setSelected(null); historyView.setSelectedOid(commit.oid);
+    openDetail("left"); detailView.renderCommit(commit); host.pushViewNow();
   },
   () => void loadMoreCommits(),
 );
-leftBody.append(changesView.rootEl, historyView.rootEl, refsBody);
-leftPane.append(segBar, leftBody);
-const detailView = new GitDetailView(() => { narrowShowDetail = false; syncLayout(); });
+remoteCol.append(remoteHead, remoteTopEl, historyHead, historyView.rootEl);
+colsEl.append(localCol, remoteCol);
+
+const detailView = new GitDetailView(
+  () => closeDetail(),
+  (filePath) => {
+    if (host.currentProject) void ctx.open({ kind: "file", project: host.currentProject, path: filePath }).catch(() => {});
+  },
+);
 
 topActions.append(refreshBtn);
 topbar.append(host.projCtrl.wrapEl, topbarSep, branchSummaryEl, topActions);
-stage.append(leftPane, detailView.rootEl);
+stage.append(narrowSeg, colsEl, detailView.rootEl);
 app.append(topbar, stage, overlayStage);
 document.body.replaceChildren(app);
 
-const stopBreakpoint = bindWidthBreakpoint(app, ctx, NARROW_BREAKPOINT, (narrow) => {
-  isNarrow = narrow;
-  if (!isNarrow) narrowShowDetail = false;
+const onKeyDown = (ev: KeyboardEvent) => { if (ev.key === "Escape" && detailOpen) closeDetail(); };
+document.addEventListener("keydown", onKeyDown);
+const stopBreakpoint = bindWidthBreakpoint(app, ctx, NARROW_BREAKPOINT, (narrow) => { isNarrow = narrow; syncLayout(); });
+
+function openDetail(side: "right" | "left"): void {
+  detailOpen = true; detailSide = side;
+  detailView.setOpen(true, side);
   syncLayout();
-});
+}
+
+function closeDetail(): void {
+  detailOpen = false;
+  detailView.setOpen(false, detailSide);
+  syncLayout();
+}
 
 function syncLayout(): void {
   app.classList.toggle("is-narrow", isNarrow);
-  app.classList.toggle("is-detail", isNarrow && narrowShowDetail);
+  app.classList.toggle("is-detail", detailOpen);
+  localCol.hidden = isNarrow && narrowCol !== "local";
+  remoteCol.hidden = isNarrow && narrowCol !== "remote";
 }
 
-function syncTabs(): void {
-  for (const [id, btn] of [["changes", tabChanges.btn], ["history", tabHistory.btn], ["refs", tabRefs.btn]] as [LeftTab, HTMLButtonElement][]) {
-    const on = id === activeTab;
-    btn.classList.toggle("is-active", on);
-    btn.setAttribute("aria-selected", String(on));
-  }
-  tabChanges.badge.textContent = String(classified.totalChanges);
-  tabChanges.badge.hidden = classified.totalChanges === 0;
+function syncNarrowTabs(): void {
+  tabLocal.btn.classList.toggle("is-active", narrowCol === "local");
+  tabLocal.btn.setAttribute("aria-selected", String(narrowCol === "local"));
+  tabRemote.btn.classList.toggle("is-active", narrowCol === "remote");
+  tabRemote.btn.setAttribute("aria-selected", String(narrowCol === "remote"));
+  tabLocal.badge.textContent = String(classified.totalChanges);
+  tabLocal.badge.hidden = classified.totalChanges === 0;
 }
 
-function renderLeftContent(): void {
-  changesView.rootEl.hidden = activeTab !== "changes";
-  historyView.rootEl.hidden = activeTab !== "history";
-  refsBody.hidden = activeTab !== "refs";
-  if (activeTab === "changes") {
-    changesView.update(classified, selectedDiff, true);
-  } else if (activeTab === "history") {
-    historyView.update({
-      isSubdir: Boolean(repoInfo?.subdir), commits, selectedOid: selectedCommit?.oid ?? null,
-      hasMore: hasMoreCommits, loadingMore: loadingMoreCommits, ...(logError ? { error: logError } : {}),
-    });
-  } else {
-    renderRefsList(refsBody, {
-      isSubdir: Boolean(repoInfo?.subdir), refs, worktrees, stashes,
-      ...(refsError ? { refsError } : {}), ...(wtError ? { wtError } : {}), ...(stashError ? { stashError } : {}),
-    });
-  }
+function renderAll(): void {
+  renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
+  syncNarrowTabs();
+  localCountEl.textContent = classified.totalChanges > 0 ? `${classified.totalChanges} 处改动` : "无改动";
+  remoteNameEl.textContent = describeUpstream(branchInfo).remoteName;
+  changesView.update(classified, selectedDiff, true);
+  renderLocalMeta(localMetaEl, {
+    repo: repoInfo, refs, worktrees, stashes,
+    ...(refsError ? { refsError } : {}), ...(wtError ? { wtError } : {}), ...(stashError ? { stashError } : {}),
+  });
+  renderRemoteTop(remoteTopEl, { isSubdir: Boolean(repoInfo?.subdir), branch: branchInfo, refs, ...(refsError ? { refsError } : {}) });
+  historyCountEl.textContent = commits.length > 0 ? `最近 ${commits.length} 条` : "0";
+  historyView.update({
+    isSubdir: Boolean(repoInfo?.subdir), commits, selectedOid: selectedCommit?.oid ?? null,
+    hasMore: hasMoreCommits, loadingMore: loadingMoreCommits, ...(logError ? { error: logError } : {}),
+  });
 }
 
 async function openCommitByOid(oid: string): Promise<void> {
   const projectId = host.currentProject;
   if (!projectId) return;
-  activeTab = "history"; selectedDiff = null; syncTabs();
-  if (isNarrow) { narrowShowDetail = true; syncLayout(); }
-
+  narrowCol = "remote"; selectedDiff = null; changesView.setSelected(null); syncNarrowTabs();
+  openDetail("left");
   let hit = findCommitByOid(commits, oid);
   if (!hit && !repoInfo?.subdir && hasMoreCommits) {
     for (let step = 0; step < COMMIT_SEARCH_MAX_BATCHES && hasMoreCommits && !hit; step++) {
@@ -267,18 +301,23 @@ async function openCommitByOid(oid: string): Promise<void> {
   }
   if (projectId !== host.currentProject) return;
   selectedCommit = hit ?? null;
-  renderLeftContent();
+  historyCountEl.textContent = commits.length > 0 ? `最近 ${commits.length} 条` : "0";
+  historyView.update({
+    isSubdir: Boolean(repoInfo?.subdir), commits, selectedOid: selectedCommit?.oid ?? null,
+    hasMore: hasMoreCommits, loadingMore: loadingMoreCommits,
+  });
   if (hit) detailView.renderCommit(hit);
   else detailView.renderCommitMissing(oid, Boolean(repoInfo?.subdir));
 }
 
-async function openDiff(target: SelectedDiffTarget, preserveScroll = false): Promise<void> {
+async function openDiff(target: SelectedDiffTarget, preserveScroll: boolean): Promise<void> {
   const projectId = host.currentProject;
   if (!projectId) return;
   const token = ++diffToken;
   const same = selectedDiff?.path === target.path && selectedDiff?.section === target.section && selectedDiff?.origPath === target.origPath;
   selectedDiff = target;
   changesView.setSelected(selectedDiff);
+  openDetail("right");
   if (!same) detailView.showTargetHeader(target);
 
   try {
@@ -294,7 +333,6 @@ async function openDiff(target: SelectedDiffTarget, preserveScroll = false): Pro
       if (token !== diffToken || projectId !== host.currentProject) return;
       parsed = parseUnifiedDiff(diffRes.patch);
       truncated = diffRes.truncated;
-      // 合并冲突文件若 diff 为空，直接读取工作区文件并标出冲突标记
       if (target.section === "unmerged" && parsed.empty) {
         const textRes = await ctx.workspace.read(projectId, target.path);
         if (token !== diffToken || projectId !== host.currentProject) return;
@@ -302,8 +340,7 @@ async function openDiff(target: SelectedDiffTarget, preserveScroll = false): Pro
         truncated = !textRes.binary && textRes.truncated;
       }
     }
-    currentParsedDiff = parsed; currentDiffTruncated = truncated;
-    detailView.renderDiff(selectedDiff, currentParsedDiff, currentDiffTruncated, same && preserveScroll);
+    detailView.renderDiff(selectedDiff, parsed, truncated, same && preserveScroll);
     host.pushViewNow();
   } catch (err) {
     if (token !== diffToken || projectId !== host.currentProject) return;
@@ -315,16 +352,23 @@ async function openDiff(target: SelectedDiffTarget, preserveScroll = false): Pro
 async function loadMoreCommits(): Promise<void> {
   const projectId = host.currentProject;
   if (!projectId || repoInfo?.subdir || !hasMoreCommits) return;
-  loadingMoreCommits = true; logError = undefined; renderLeftContent();
+  loadingMoreCommits = true; logError = undefined;
+  historyView.update({ isSubdir: false, commits, selectedOid: selectedCommit?.oid ?? null, hasMore: hasMoreCommits, loadingMore: true });
   try {
     const page = await ctx.git.log(projectId, { limit: LOG_PAGE_SIZE, skip: commits.length });
     if (projectId !== host.currentProject) return;
     commits = [...commits, ...page];
     hasMoreCommits = hasMoreCommitPages(false, page.length, LOG_PAGE_SIZE);
   } catch (err) {
-    if (projectId === host.currentProject) logError = formatApiError(err, "加载更多提交失败");
+    if (projectId === host.currentProject) logError = formatApiError(err, "加载更早提交失败");
+  } finally {
+    loadingMoreCommits = false;
+    historyCountEl.textContent = commits.length > 0 ? `最近 ${commits.length} 条` : "0";
+    historyView.update({
+      isSubdir: Boolean(repoInfo?.subdir), commits, selectedOid: selectedCommit?.oid ?? null,
+      hasMore: hasMoreCommits, loadingMore: false, ...(logError ? { error: logError } : {}),
+    });
   }
-  finally { loadingMoreCommits = false; if (activeTab === "history") renderLeftContent(); }
 }
 
 const refreshCoalescer = new GitRefreshCoalescer(async (flags) => {
@@ -338,61 +382,49 @@ const refreshCoalescer = new GitRefreshCoalescer(async (flags) => {
         ctx.git.numstat(projectId, { staged: false }).catch(() => []),
       ]);
       if (projectId !== host.currentProject) return;
-      lastStagedNumstat = stagedStat;
-      lastUnstagedNumstat = unstagedStat;
+      lastStagedNumstat = stagedStat; lastUnstagedNumstat = unstagedStat;
       classified = classifyGitStatus(statusRes, { stagedNumstat: stagedStat, unstagedNumstat: unstagedStat });
       branchInfo = summarizeBranch(statusRes);
       void ctx.broadcast(GIT_STATUS_TOPIC, { project: projectId, status: statusRes }).catch(() => {});
-      renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
-      syncTabs();
-      if (activeTab === "changes") changesView.update(classified, selectedDiff, true);
     }
     if (flags.shared && !repoInfo?.subdir) {
       const keepCount = Math.max(LOG_PAGE_SIZE, commits.length);
-      const [logRes, refsRes, wtRes, stashRes] = await Promise.all([
-        ctx.git.log(projectId, { limit: keepCount, skip: 0 }),
-        ctx.git.refs(projectId),
-        ctx.git.worktrees(projectId),
-        ctx.git.stashes(projectId),
+      const [logOut, refsOut, wtOut, stashOut] = await Promise.all([
+        wrapSettled(ctx.git.log(projectId, { limit: keepCount, skip: 0 })),
+        wrapSettled(ctx.git.refs(projectId)),
+        wrapSettled(ctx.git.worktrees(projectId)),
+        wrapSettled(ctx.git.stashes(projectId)),
       ]);
       if (projectId !== host.currentProject) return;
-      commits = logRes;
-      hasMoreCommits = hasMoreCommitPages(false, logRes.length, keepCount);
-      refs = refsRes; worktrees = wtRes; stashes = stashRes;
-      if (activeTab !== "changes") renderLeftContent();
+      if (logOut.ok) { commits = logOut.val; logError = undefined; hasMoreCommits = hasMoreCommitPages(false, commits.length, keepCount); }
+      else logError = formatApiError(logOut.err, "读取提交历史失败");
+      if (refsOut.ok) { refs = refsOut.val; refsError = undefined; } else refsError = formatApiError(refsOut.err, "读取分支失败");
+      if (wtOut.ok) { worktrees = wtOut.val; wtError = undefined; } else wtError = formatApiError(wtOut.err, "读取工作树失败");
+      if (stashOut.ok) { stashes = stashOut.val; stashError = undefined; } else stashError = formatApiError(stashOut.err, "读取 Stash 失败");
     }
-    if (flags.diff && selectedDiff) {
+    renderAll();
+    if (flags.diff && detailOpen && selectedDiff) {
       const still = resolveSelectedDiffTarget(classified, selectedDiff);
-      if (still && still.path === selectedDiff.path && still.section === selectedDiff.section) {
-        await openDiff(still, true);
-      } else if (still) {
-        await openDiff(still, false);
-      } else {
-        selectedDiff = null; currentParsedDiff = null;
-        detailView.renderDiff(null, null, false);
-      }
+      if (still && still.path === selectedDiff.path && still.section === selectedDiff.section) await openDiff(still, true);
+      else if (still) await openDiff(still, false);
+      else closeDetail();
     }
   } catch (err) {
     if (projectId === host.currentProject && isNotGrantedError(err)) host.showUnauthorized(projectId);
   }
 });
 
-function handleInvalidation(projectId: string, notice: WorkspaceInvalidation): void {
-  if (projectId !== host.currentProject || host.mode !== "ready") return;
-  const plan = planGitInvalidation(notice, selectedDiff?.path ?? null);
-  refreshCoalescer.schedule({ worktree: plan.reloadWorktree, shared: plan.reloadShared, diff: plan.reloadSelectedDiff });
-}
-
 const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
   const parsed = parseGitStatusMessage(data);
   if (!parsed || parsed.project !== host.currentProject || host.mode !== "ready") return;
   classified = classifyGitStatus(parsed.status, { stagedNumstat: lastStagedNumstat, unstagedNumstat: lastUnstagedNumstat });
   branchInfo = summarizeBranch(parsed.status);
-  renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
-  syncTabs();
-  if (activeTab === "changes") changesView.update(classified, selectedDiff, true);
+  renderAll();
 });
 
-ctx.onDispose?.(() => { refreshCoalescer.cancel(); offGitStatus(); host.dispose(); changesView.dispose(); historyView.dispose(); detailView.dispose(); stopBreakpoint(); });
-syncLayout(); syncTabs();
+ctx.onDispose?.(() => {
+  refreshCoalescer.cancel(); offGitStatus(); document.removeEventListener("keydown", onKeyDown);
+  host.dispose(); changesView.dispose(); historyView.dispose(); detailView.dispose(); stopBreakpoint();
+});
+syncNarrowTabs(); syncLayout();
 await host.start();

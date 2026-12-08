@@ -1,49 +1,40 @@
 import { baseName, formatRelativeTime, parentDir, shortOid } from "../core/format.js";
-import { formatWorktreeSummary, partitionRefs } from "../core/git-view.js";
+import { describeUpstream, formatWorktreeSummary, isCurrentWorktree, partitionRefs, } from "../core/git-view.js";
 import { el, icon, iconButton } from "./icons.js";
 import { buildStateView } from "./project-bar.js";
 import { VirtualList } from "./virtual-list.js";
 const CHANGE_ROW_HEIGHT = 36;
 const COMMIT_ROW_HEIGHT = 46;
-/** 顶栏：当前分支、上游与 ↓N ↑M（纯只读展示）。 */
-export function renderBranchSummary(container, branchInfo, repoInfo) {
+/** 顶栏：当前分支、常驻 ↓N ↑M（窄屏也不藏）与子目录标记。 */
+export function renderBranchSummary(container, branch, repo) {
     container.replaceChildren();
     const branchPill = el("span", "branch-pill mono");
-    branchPill.title = branchInfo.oid ? `HEAD ${branchInfo.oid}` : "当前分支";
-    branchPill.append(icon("git-branch", "ic-xs"), el("span", "", branchInfo.label));
+    branchPill.title = branch.oid ? `HEAD ${branch.oid}` : "当前分支";
+    branchPill.append(icon("git-branch", "ic-xs"), el("span", "", branch.label));
     container.appendChild(branchPill);
-    if (branchInfo.upstream) {
-        const up = el("span", "upstream-pill mono");
-        up.title = `上游分支：${branchInfo.upstream}（只读显示）`;
-        up.append(icon("cloud", "ic-xs"), el("span", "", branchInfo.upstream));
-        container.appendChild(up);
-        const ab = el("span", `ab-pill mono${branchInfo.behind > 0 || branchInfo.ahead > 0 ? " is-diverged" : ""}`, `↓${branchInfo.behind} ↑${branchInfo.ahead}`);
-        ab.title = `落后上游 ${branchInfo.behind} 个提交，领先上游 ${branchInfo.ahead} 个提交`;
+    if (branch.upstream) {
+        const ab = el("span", `ab-pill mono${branch.behind > 0 || branch.ahead > 0 ? " is-diverged" : ""}`, `↓${branch.behind} ↑${branch.ahead}`);
+        ab.title = `上游 ${branch.upstream}：落后 ${branch.behind}，领先 ${branch.ahead}`;
         container.appendChild(ab);
     }
-    else {
-        container.appendChild(el("span", "upstream-none", "无上游跟踪"));
-    }
-    if (repoInfo?.subdir) {
-        const subTag = el("span", "subdir-pill", "子目录模式");
+    if (repo?.subdir) {
+        const subTag = el("span", "subdir-pill", "子目录");
         subTag.title = "当前项目位于 Git 仓库子目录中，仅展示此目录的状态与 Diff";
         container.appendChild(subTag);
     }
 }
-/** 虚拟化改动列表：支持数千项改动流畅滚动，点选原地切 .is-active 不重建 DOM。 */
+/** 虚拟化改动列表（本地栏上半部：冲突最上、已暂存、未暂存、未跟踪）。 */
 export class ChangesListView {
-    rootEl = el("div", "git-vlist");
+    rootEl = el("div", "git-vlist changes-vlist");
     vlist = null;
     selected = null;
     onSelect;
-    constructor(onSelect) {
-        this.onSelect = onSelect;
-    }
+    constructor(onSelect) { this.onSelect = onSelect; }
     update(classified, selected, preserveScroll = true) {
         this.selected = selected;
         const entries = [];
         const groups = [
-            ["unmerged", "冲突", classified.unmerged],
+            ["unmerged", "合并冲突", classified.unmerged],
             ["staged", "已暂存", classified.staged],
             ["unstaged", "未暂存", classified.unstaged],
             ["untracked", "未跟踪", classified.untracked],
@@ -55,22 +46,21 @@ export class ChangesListView {
             for (const item of items)
                 entries.push({ kind: "item", item });
         }
+        this.rootEl.classList.toggle("is-empty", entries.length === 0);
         if (entries.length === 0) {
             this.disposeVList();
-            this.rootEl.replaceChildren(buildStateView({ iconName: "git-branch", title: "工作区很干净", desc: "当前没有未提交的改动或未跟踪文件。" }));
+            this.rootEl.replaceChildren(el("div", "clean-strip", "工作区很干净，暂无未提交改动"));
             return;
         }
         if (!this.vlist) {
             this.rootEl.replaceChildren();
             this.vlist = new VirtualList({
-                container: this.rootEl,
-                rowHeight: CHANGE_ROW_HEIGHT,
-                overscan: 6,
-                renderRow: (entry) => this.renderRow(entry),
-                onClick: (entry) => {
-                    if (entry.kind !== "item")
+                container: this.rootEl, rowHeight: CHANGE_ROW_HEIGHT, overscan: 6,
+                renderRow: (e) => this.renderRow(e),
+                onClick: (e) => {
+                    if (e.kind !== "item")
                         return;
-                    const it = entry.item;
+                    const it = e.item;
                     this.onSelect({ path: it.path, section: it.section, ...(it.origPath ? { origPath: it.origPath } : {}) });
                 },
             });
@@ -82,8 +72,7 @@ export class ChangesListView {
         this.vlist?.patchMounted((node, entry) => {
             if (entry.kind !== "item")
                 return;
-            const on = selected?.path === entry.item.path && selected?.section === entry.item.section;
-            node.classList.toggle("is-active", on);
+            node.classList.toggle("is-active", selected?.path === entry.item.path && selected?.section === entry.item.section);
         });
     }
     dispose() { this.disposeVList(); }
@@ -98,15 +87,15 @@ export class ChangesListView {
         const active = this.selected?.path === item.path && this.selected?.section === item.section;
         const row = document.createElement("button");
         row.type = "button";
-        row.className = `change-row${active ? " is-active" : ""}`;
+        row.className = `change-row${active ? " is-active" : ""}${item.section === "unmerged" ? " is-conflict" : ""}`;
         row.title = item.origPath ? `${item.origPath} → ${item.path}` : item.path;
         row.appendChild(el("span", `git-badge mono tone-${item.tone}`, item.badge));
-        const textCol = el("span", "change-path-col");
-        textCol.appendChild(el("span", "change-name", baseName(item.path)));
+        const col = el("span", "change-path-col");
+        col.appendChild(el("span", "change-name", baseName(item.path)));
         const dir = parentDir(item.path);
         if (dir)
-            textCol.appendChild(el("span", "change-dir mono", dir));
-        row.appendChild(textCol);
+            col.appendChild(el("span", "change-dir mono", dir));
+        row.appendChild(col);
         if (item.added !== null || item.deleted !== null) {
             const stat = el("span", "change-stat mono");
             if (item.added)
@@ -118,9 +107,9 @@ export class ChangesListView {
         return row;
     }
 }
-/** 虚拟化提交历史列表：点选原地切 .is-active，翻页保留滚动位置。 */
+/** 虚拟化提交历史列表（线上栏下半部：每页 50 条，「加载更早」）。 */
 export class HistoryListView {
-    rootEl = el("div", "git-vlist");
+    rootEl = el("div", "git-vlist history-vlist");
     vlist = null;
     selectedOid = null;
     onSelectCommit;
@@ -135,7 +124,7 @@ export class HistoryListView {
             this.disposeVList();
             this.rootEl.replaceChildren(buildStateView({
                 iconName: "git-commit", tone: "warn", title: "子目录项目不展示整仓历史",
-                desc: "当前项目不是 Git 仓库根目录，按安全边界仅展示目录内状态与 Diff。",
+                desc: "仅当项目根目录是 Git 工作树根时展示整仓历史与远端分支。",
             }));
             return;
         }
@@ -147,21 +136,14 @@ export class HistoryListView {
             return;
         }
         const entries = opts.commits.map((commit) => ({ kind: "commit", commit }));
-        entries.push({
-            kind: "pager", hasMore: opts.hasMore, loading: opts.loadingMore,
-            count: opts.commits.length, ...(opts.error ? { error: opts.error } : {}),
-        });
+        entries.push({ kind: "pager", hasMore: opts.hasMore, loading: opts.loadingMore, count: opts.commits.length, ...(opts.error ? { error: opts.error } : {}) });
         if (!this.vlist) {
             this.rootEl.replaceChildren();
             this.vlist = new VirtualList({
-                container: this.rootEl,
-                rowHeight: COMMIT_ROW_HEIGHT,
-                overscan: 6,
-                renderRow: (entry) => this.renderRow(entry),
-                onClick: (entry) => {
-                    if (entry.kind === "commit")
-                        this.onSelectCommit(entry.commit);
-                },
+                container: this.rootEl, rowHeight: COMMIT_ROW_HEIGHT, overscan: 6,
+                renderRow: (e) => this.renderRow(e),
+                onClick: (e) => { if (e.kind === "commit")
+                    this.onSelectCommit(e.commit); },
             });
         }
         this.vlist.setItems(entries, opts.preserveScroll ?? true);
@@ -169,9 +151,8 @@ export class HistoryListView {
     setSelectedOid(oid) {
         this.selectedOid = oid;
         this.vlist?.patchMounted((node, entry) => {
-            if (entry.kind !== "commit")
-                return;
-            node.classList.toggle("is-active", oid === entry.commit.oid);
+            if (entry.kind === "commit")
+                node.classList.toggle("is-active", oid === entry.commit.oid);
         });
     }
     dispose() { this.disposeVList(); }
@@ -199,11 +180,9 @@ export class HistoryListView {
         const dotWrap = el("span", "commit-dot-col");
         dotWrap.appendChild(c.parents.length > 1 ? icon("git-merge", "ic-xs commit-merge-ic") : el("span", "commit-dot"));
         const main = el("span", "commit-main");
-        main.append(el("span", "commit-subject", c.subject || "(无提交说明)"), (() => {
-            const sub = el("span", "commit-sub");
-            sub.append(el("span", "commit-oid mono", shortOid(c.oid)), el("span", "commit-author", c.author), el("span", "commit-time", formatRelativeTime(c.time)));
-            return sub;
-        })());
+        const sub = el("span", "commit-sub");
+        sub.append(el("span", "commit-oid mono", shortOid(c.oid)), el("span", "commit-author", c.author), el("span", "commit-time", formatRelativeTime(c.time)));
+        main.append(el("span", "commit-subject", c.subject || "(无提交说明)"), sub);
         row.append(dotWrap, main);
         return row;
     }
@@ -215,68 +194,57 @@ function buildGroupHead(title, count, ic) {
     head.append(left, el("span", "group-count mono", String(count)));
     return head;
 }
-/** 分支、工作树与 Stash 只读列表。 */
-export function renderRefsList(container, opts) {
+/** 本地栏下半部：本地分支、工作树（当前高亮）与 Stash。 */
+export function renderLocalMeta(container, opts) {
     container.replaceChildren();
-    if (opts.isSubdir) {
-        container.appendChild(buildStateView({
-            iconName: "git-branch", tone: "warn", title: "子目录项目不展示整仓分支",
-            desc: "仅当项目根目录是 Git 工作树根目录时展示分支、工作树与 Stash。",
-        }));
+    if (opts.repo?.subdir) {
+        container.appendChild(el("div", "ref-empty", "子目录模式仅展示当前目录改动与 Diff。"));
         return;
     }
-    const { local: localRefs, remote: remoteRefs } = partitionRefs(opts.refs);
+    const { local } = partitionRefs(opts.refs);
     const frag = document.createDocumentFragment();
-    const localGroup = el("div", "ref-group");
-    localGroup.appendChild(buildGroupHead("本地分支", localRefs.length, "git-branch"));
+    const brGroup = el("div", "ref-group");
+    brGroup.appendChild(buildGroupHead("本地分支", local.length, "git-branch"));
     if (opts.refsError)
-        localGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
-    else if (localRefs.length === 0)
-        localGroup.appendChild(el("div", "ref-empty", "无本地分支"));
+        brGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+    else if (local.length === 0)
+        brGroup.appendChild(el("div", "ref-empty", "无本地分支"));
     else
-        for (const r of localRefs) {
+        for (const r of local) {
             const row = el("div", `ref-row${r.current ? " is-current" : ""}`);
             row.appendChild(el("span", `ref-dot${r.current ? " is-on" : ""}`));
             const name = el("span", "ref-name mono", r.name);
             name.title = `${r.name} (${shortOid(r.oid)})`;
             row.appendChild(name);
+            if (r.current)
+                row.appendChild(el("span", "ref-tag is-primary", "当前"));
             if (r.gone)
                 row.appendChild(el("span", "ref-tag tone-danger", "上游已删"));
-            else if (r.ahead || r.behind)
-                row.appendChild(el("span", "ref-tag mono tone-warn", `↓${r.behind ?? 0} ↑${r.ahead ?? 0}`));
-            else
+            else if (r.behind)
+                row.appendChild(el("span", "ref-tag mono tone-warn", `落后 ${r.behind}`));
+            else if (r.ahead)
+                row.appendChild(el("span", "ref-tag mono tone-ok", `领先 ${r.ahead}`));
+            else if (!r.current)
                 row.appendChild(el("span", "ref-oid mono", shortOid(r.oid)));
-            localGroup.appendChild(row);
+            brGroup.appendChild(row);
         }
-    frag.appendChild(localGroup);
-    const remoteGroup = el("div", "ref-group");
-    remoteGroup.appendChild(buildGroupHead("远程分支", remoteRefs.length, "cloud"));
-    if (opts.refsError)
-        remoteGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
-    else if (remoteRefs.length === 0)
-        remoteGroup.appendChild(el("div", "ref-empty", "无远程分支"));
-    else
-        for (const r of remoteRefs) {
-            const row = el("div", "ref-row");
-            const name = el("span", "ref-name mono", r.name);
-            name.title = `${r.name} (${shortOid(r.oid)})`;
-            row.append(name, el("span", "ref-oid mono", shortOid(r.oid)));
-            remoteGroup.appendChild(row);
-        }
-    frag.appendChild(remoteGroup);
+    frag.appendChild(brGroup);
     const wtGroup = el("div", "ref-group");
     wtGroup.appendChild(buildGroupHead("工作树", opts.worktrees.length, "layers"));
     if (opts.wtError)
         wtGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.wtError}`));
     else if (opts.worktrees.length === 0)
-        wtGroup.appendChild(el("div", "ref-empty", "无额外工作树"));
+        wtGroup.appendChild(el("div", "ref-empty", "无工作树信息"));
     else
         for (const wt of opts.worktrees) {
+            const cur = isCurrentWorktree(wt, opts.repo?.root);
             const summary = formatWorktreeSummary(wt);
-            const row = el("div", "ref-row is-multi");
+            const row = el("div", `ref-row is-multi${cur ? " is-current" : ""}`);
             const top = el("div", "ref-row-top");
             top.appendChild(el("span", "ref-name mono", summary.title));
-            if (summary.flags.length > 0)
+            if (cur)
+                top.appendChild(el("span", "ref-tag is-primary", "当前"));
+            else if (summary.flags.length)
                 top.appendChild(el("span", "ref-tag tone-warn", summary.flags.join(" · ")));
             const sub = el("div", "ref-sub mono", wt.path);
             sub.title = wt.path;
@@ -284,12 +252,12 @@ export function renderRefsList(container, opts) {
             wtGroup.appendChild(row);
         }
     frag.appendChild(wtGroup);
-    const stashGroup = el("div", "ref-group");
-    stashGroup.appendChild(buildGroupHead("暂存栈（Stash）", opts.stashes.length, "archive"));
+    const stGroup = el("div", "ref-group");
+    stGroup.appendChild(buildGroupHead("Stash", opts.stashes.length, "archive"));
     if (opts.stashError)
-        stashGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.stashError}`));
+        stGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.stashError}`));
     else if (opts.stashes.length === 0)
-        stashGroup.appendChild(el("div", "ref-empty", "暂无 Stash 记录"));
+        stGroup.appendChild(el("div", "ref-empty", "暂无 Stash 记录"));
     else
         for (const st of opts.stashes) {
             const row = el("div", "ref-row is-multi");
@@ -298,8 +266,44 @@ export function renderRefsList(container, opts) {
             const sub = el("div", "ref-sub", st.subject);
             sub.title = st.subject;
             row.append(top, sub);
-            stashGroup.appendChild(row);
+            stGroup.appendChild(row);
         }
-    frag.appendChild(stashGroup);
+    frag.appendChild(stGroup);
     container.appendChild(frag);
+}
+/** 线上栏上半部：上游卡（分支、↓ ↑ 与分叉提示）+ 远程分支列表。 */
+export function renderRemoteTop(container, opts) {
+    container.replaceChildren();
+    const up = describeUpstream(opts.branch);
+    const card = el("div", `upstream-card${up.diverged ? " is-diverged" : ""}`);
+    const head = el("div", "upstream-card-head");
+    const nameWrap = el("span", "upstream-card-name mono");
+    nameWrap.append(icon("cloud", "ic-xs"), el("span", "", opts.branch.upstream ?? "无上游分支"));
+    head.appendChild(nameWrap);
+    if (opts.branch.upstream) {
+        head.appendChild(el("span", `ab-pill mono${up.diverged ? " is-diverged" : ""}`, `↓${opts.branch.behind} ↑${opts.branch.ahead}`));
+    }
+    card.append(head, el("div", `upstream-card-hint${up.diverged ? " tone-warn" : ""}`, up.hint));
+    container.appendChild(card);
+    if (opts.isSubdir)
+        return;
+    const { remote } = partitionRefs(opts.refs);
+    const group = el("div", "ref-group remote-refs-group");
+    group.appendChild(buildGroupHead("远程分支", remote.length, "cloud"));
+    if (opts.refsError)
+        group.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+    else if (remote.length === 0)
+        group.appendChild(el("div", "ref-empty", "无远程分支"));
+    else {
+        const list = el("div", "remote-refs-list");
+        for (const r of remote) {
+            const row = el("div", "ref-row");
+            const name = el("span", "ref-name mono", r.name);
+            name.title = `${r.name} (${shortOid(r.oid)})`;
+            row.append(name, el("span", "ref-oid mono", shortOid(r.oid)));
+            list.appendChild(row);
+        }
+        group.appendChild(list);
+    }
+    container.appendChild(group);
 }
