@@ -67,7 +67,12 @@ export class ProjectController {
 
   private async syncFromData(): Promise<void> {
     const saved = await this.ctx.data.read(SELECTED_PROJECT_KEY).catch(() => null);
-    if (typeof saved !== "string" || saved === this.selectedId || !this.projects.some((p) => p.id === saved)) return;
+    if (typeof saved !== "string" || saved === this.selectedId) return;
+    if (!this.projects.some((p) => p.id === saved)) {
+      const latest = await this.ctx.workspace.projects().catch(() => null);
+      if (latest) { this.projects = latest; this.renderOptions(); }
+    }
+    if (!this.projects.some((p) => p.id === saved)) return;
     this.selectedId = saved;
     this.selectEl.value = saved;
     this.onChangeCb(saved);

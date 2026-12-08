@@ -100,6 +100,7 @@ export class FileTreeStore {
     expanded = new Set();
     listings = new Map();
     loading = new Set();
+    dirErrors = new Map();
     selectedPath = null;
     ignoreRules = [];
     ruleIgnored = new Map();
@@ -107,6 +108,7 @@ export class FileTreeStore {
         this.expanded.clear();
         this.listings.clear();
         this.loading.clear();
+        this.dirErrors.clear();
         this.ruleIgnored.clear();
         this.selectedPath = null;
     }
@@ -134,7 +136,13 @@ export class FileTreeStore {
         const key = normalizeRelPath(dir);
         this.listings.set(key, listing);
         this.loading.delete(key);
+        this.dirErrors.delete(key);
         this.cacheDirIgnored(key, listing);
+    }
+    setDirError(dir, message) {
+        const key = normalizeRelPath(dir);
+        this.loading.delete(key);
+        this.dirErrors.set(key, message);
     }
     cacheDirIgnored(dir, listing) {
         if (this.ignoreRules.length === 0) {
@@ -301,8 +309,21 @@ export class FileTreeStore {
         const rows = [];
         const visit = (curDir, depth) => {
             const listing = this.listings.get(curDir);
-            if (!listing)
+            if (!listing) {
+                const dirErr = this.dirErrors.get(curDir);
+                if (dirErr && !query) {
+                    rows.push({
+                        path: `${curDir ? `${curDir}/` : ""}__error__`,
+                        name: `读取失败：${dirErr}`,
+                        kind: "notice",
+                        depth,
+                        expanded: false,
+                        loading: false,
+                        ignored: false,
+                    });
+                }
                 return;
+            }
             const dirIgnored = this.ruleIgnored.get(curDir);
             for (const entry of listing.entries) {
                 if (entry.name === ".git")

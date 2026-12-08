@@ -229,7 +229,9 @@ export function renderRefsList(container, opts) {
     const frag = document.createDocumentFragment();
     const localGroup = el("div", "ref-group");
     localGroup.appendChild(buildGroupHead("本地分支", localRefs.length, "git-branch"));
-    if (localRefs.length === 0)
+    if (opts.refsError)
+        localGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+    else if (localRefs.length === 0)
         localGroup.appendChild(el("div", "ref-empty", "无本地分支"));
     else
         for (const r of localRefs) {
@@ -249,7 +251,9 @@ export function renderRefsList(container, opts) {
     frag.appendChild(localGroup);
     const remoteGroup = el("div", "ref-group");
     remoteGroup.appendChild(buildGroupHead("远程分支", remoteRefs.length, "cloud"));
-    if (remoteRefs.length === 0)
+    if (opts.refsError)
+        remoteGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+    else if (remoteRefs.length === 0)
         remoteGroup.appendChild(el("div", "ref-empty", "无远程分支"));
     else
         for (const r of remoteRefs) {
@@ -262,7 +266,9 @@ export function renderRefsList(container, opts) {
     frag.appendChild(remoteGroup);
     const wtGroup = el("div", "ref-group");
     wtGroup.appendChild(buildGroupHead("工作树", opts.worktrees.length, "layers"));
-    if (opts.worktrees.length === 0)
+    if (opts.wtError)
+        wtGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.wtError}`));
+    else if (opts.worktrees.length === 0)
         wtGroup.appendChild(el("div", "ref-empty", "无额外工作树"));
     else
         for (const wt of opts.worktrees) {
@@ -280,7 +286,9 @@ export function renderRefsList(container, opts) {
     frag.appendChild(wtGroup);
     const stashGroup = el("div", "ref-group");
     stashGroup.appendChild(buildGroupHead("暂存栈（Stash）", opts.stashes.length, "archive"));
-    if (opts.stashes.length === 0)
+    if (opts.stashError)
+        stashGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.stashError}`));
+    else if (opts.stashes.length === 0)
         stashGroup.appendChild(el("div", "ref-empty", "暂无 Stash 记录"));
     else
         for (const st of opts.stashes) {

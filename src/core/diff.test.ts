@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildUntrackedDiff, computeInlineSpans, parseUnifiedDiff } from "./diff.ts";
+import { buildConflictDiff, buildUntrackedDiff, computeInlineSpans, parseUnifiedDiff } from "./diff.ts";
 
 const SAMPLE_PATCH = [
   "diff --git a/src/app.ts b/src/app.ts",
@@ -78,5 +78,33 @@ describe("parseUnifiedDiff 解析与行内高亮", () => {
     assert.equal(res.deletions, 0);
     assert.equal(res.rows[1]?.newLine, 1);
     assert.equal(res.rows[2]?.text, "line2");
+  });
+
+  it("识别合并冲突的 @@@ 组合 diff，并用 buildConflictDiff 标出冲突块", () => {
+    const combined = [
+      "diff --cc src/conflict.ts",
+      "index 111,222..000",
+      "@@@ -1,3 -1,3 +1,7 @@@",
+      "  const a = 1;",
+      "++<<<<<<< HEAD",
+      " +const b = 'ours';",
+      "++=======",
+      "+ const b = 'theirs';",
+      "++>>>>>>> origin/main",
+      "--const old = 0;",
+    ].join("\n");
+    const parsed = parseUnifiedDiff(combined);
+    assert.equal(parsed.empty, false);
+    assert.equal(parsed.hunks, 1);
+    assert.equal(parsed.additions, 5);
+    assert.equal(parsed.deletions, 1);
+    assert.equal(parsed.rows[1]?.text, "const a = 1;");
+
+    const fallback = buildConflictDiff("keep\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n");
+    assert.equal(fallback.empty, false);
+    assert.equal(fallback.hunks, 1);
+    assert.equal(fallback.deletions, 1);
+    assert.equal(fallback.additions, 1);
+    assert.deepEqual(fallback.rows.map((r) => r.kind), ["ctx", "hunk", "del", "meta", "add", "hunk"]);
   });
 });

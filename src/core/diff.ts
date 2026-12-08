@@ -28,6 +28,7 @@ export interface ParsedDiff {
 }
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+const COMBINED_HUNK_RE = /^(@{3,})\s+(.+?)\s+\1(.*)$/;
 
 /**
  * 计算一对删/增行的行内差异片段（公共前缀 + 中间变化 + 公共后缀），
@@ -91,6 +92,7 @@ export function parseUnifiedDiff(patch: string): ParsedDiff {
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
+  let combinedCols = 0;
   const rows: DiffRow[] = [];
 
   for (const line of lines) {
@@ -105,50 +107,56 @@ export function parseUnifiedDiff(patch: string): ParsedDiff {
     const hunkMatch = HUNK_RE.exec(line);
     if (hunkMatch) {
       inHunk = true;
+      combinedCols = 0;
       hunks++;
       oldLine = Number(hunkMatch[1]);
       newLine = Number(hunkMatch[3]);
-      rows.push({
-        kind: "hunk",
-        oldLine: null,
-        newLine: null,
-        text: line,
-      });
+      rows.push({ kind: "hunk", oldLine: null, newLine: null, text: line });
+      continue;
+    }
+
+    const combMatch = COMBINED_HUNK_RE.exec(line);
+    if (combMatch) {
+      inHunk = true;
+      combinedCols = Math.max(2, (combMatch[1]?.length ?? 3) - 1);
+      hunks++;
+      const plusRange = /\+(\d+)(?:,\d+)?/.exec(combMatch[2] ?? "");
+      oldLine = 0;
+      newLine = plusRange ? Number(plusRange[1]) : 1;
+      rows.push({ kind: "hunk", oldLine: null, newLine: null, text: line });
       continue;
     }
 
     if (!inHunk) continue;
 
+    if (line.startsWith("\\")) {
+      rows.push({ kind: "meta", oldLine: null, newLine: null, text: line });
+      continue;
+    }
+
+    if (combinedCols > 0) {
+      const prefix = line.slice(0, combinedCols);
+      const body = line.slice(combinedCols);
+      if (prefix.includes("+")) {
+        additions++;
+        rows.push({ kind: "add", oldLine: null, newLine: newLine++, text: body });
+      } else if (prefix.includes("-")) {
+        deletions++;
+        rows.push({ kind: "del", oldLine: null, newLine: null, text: body });
+      } else {
+        rows.push({ kind: "ctx", oldLine: null, newLine: newLine++, text: body });
+      }
+      continue;
+    }
+
     if (line.startsWith("+")) {
       additions++;
-      rows.push({
-        kind: "add",
-        oldLine: null,
-        newLine: newLine++,
-        text: line.slice(1),
-      });
+      rows.push({ kind: "add", oldLine: null, newLine: newLine++, text: line.slice(1) });
     } else if (line.startsWith("-")) {
       deletions++;
-      rows.push({
-        kind: "del",
-        oldLine: oldLine++,
-        newLine: null,
-        text: line.slice(1),
-      });
+      rows.push({ kind: "del", oldLine: oldLine++, newLine: null, text: line.slice(1) });
     } else if (line.startsWith(" ")) {
-      rows.push({
-        kind: "ctx",
-        oldLine: oldLine++,
-        newLine: newLine++,
-        text: line.slice(1),
-      });
-    } else if (line.startsWith("\\")) {
-      rows.push({
-        kind: "meta",
-        oldLine: null,
-        newLine: null,
-        text: line,
-      });
+      rows.push({ kind: "ctx", oldLine: oldLine++, newLine: newLine++, text: line.slice(1) });
     }
   }
 
@@ -209,12 +217,39 @@ export function buildUntrackedDiff(text: string): ParsedDiff {
       text: lines[i] ?? "",
     });
   }
-  return {
-    binary: false,
-    empty: false,
-    additions: lines.length,
-    deletions: 0,
-    hunks: 1,
-    rows,
-  };
+  return { binary: false, empty: false, additions: lines.length, deletions: 0, hunks: 1, rows };
+}
+
+/** 为合并冲突文件直接构造带冲突标记高亮的视图（兜底空 diff 或直接审阅冲突块）。 */
+export function buildConflictDiff(text: string): ParsedDiff {
+  if (!text) return { binary: false, empty: true, additions: 0, deletions: 0, hunks: 0, rows: [] };
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const rows: DiffRow[] = [];
+  let mode: "ctx" | "ours" | "theirs" = "ctx";
+  let additions = 0;
+  let deletions = 0;
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (line.startsWith("<<<<<<<")) {
+      mode = "ours"; hunks++;
+      rows.push({ kind: "hunk", oldLine: null, newLine: i + 1, text: line });
+    } else if (line.startsWith("=======") && mode === "ours") {
+      mode = "theirs";
+      rows.push({ kind: "meta", oldLine: null, newLine: i + 1, text: line });
+    } else if (line.startsWith(">>>>>>>") && mode !== "ctx") {
+      mode = "ctx";
+      rows.push({ kind: "hunk", oldLine: null, newLine: i + 1, text: line });
+    } else if (mode === "ours") {
+      deletions++;
+      rows.push({ kind: "del", oldLine: i + 1, newLine: null, text: line });
+    } else if (mode === "theirs") {
+      additions++;
+      rows.push({ kind: "add", oldLine: null, newLine: i + 1, text: line });
+    } else {
+      rows.push({ kind: "ctx", oldLine: i + 1, newLine: i + 1, text: line });
+    }
+  }
+  return { binary: false, empty: rows.length === 0, additions, deletions, hunks, rows };
 }

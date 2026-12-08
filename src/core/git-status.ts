@@ -144,7 +144,7 @@ export function classifyGitStatus(
 
     if (raw.kind === "ignored") {
       ignoredPaths.add(p);
-      fileDecorations.set(p, { badge: "!", tone: "ignored", ignored: true });
+      fileDecorations.set(p, { badge: "", tone: "ignored", ignored: true });
       continue;
     }
 
@@ -157,7 +157,7 @@ export function classifyGitStatus(
         added: null,
         deleted: null,
       });
-      fileDecorations.set(p, { badge: "U", tone: "ok", ignored: false });
+      fileDecorations.set(p, { badge: "?", tone: "ok", ignored: false });
       markAncestorDirs(dirtyDirs, p, "ok");
       continue;
     }
@@ -171,7 +171,7 @@ export function classifyGitStatus(
         added: null,
         deleted: null,
       });
-      fileDecorations.set(p, { badge: "!", tone: "danger", ignored: false });
+      fileDecorations.set(p, { badge: "U", tone: "danger", ignored: false });
       markAncestorDirs(dirtyDirs, p, "danger");
       continue;
     }

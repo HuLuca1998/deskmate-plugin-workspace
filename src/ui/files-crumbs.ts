@@ -16,6 +16,7 @@ export class BreadcrumbController {
   readonly rootEl: HTMLElement;
   private readonly callbacks: BreadcrumbCallbacks;
   private openPopover: HTMLElement | null = null;
+  private popSeq = 0;
   private lastPath = "";
   private readonly onDocClick: (ev: MouseEvent) => void;
 
@@ -37,6 +38,7 @@ export class BreadcrumbController {
   }
 
   close(): void {
+    this.popSeq++;
     if (this.openPopover) {
       this.openPopover.remove();
       this.openPopover = null;
@@ -99,8 +101,9 @@ export class BreadcrumbController {
     activePath: string,
   ): Promise<void> {
     this.close();
+    const seq = ++this.popSeq;
     const listing = await this.callbacks.getListing(dir);
-    if (!listing) return;
+    if (!listing || seq !== this.popSeq) return;
 
     const pop = el("div", "crumb-popover");
     pop.setAttribute("role", "menu");

@@ -162,27 +162,43 @@ export class FilesTreePane {
         this.vlist.dispose();
     }
     bindResizeDrag() {
+        let draggingId = null;
+        let startX = 0;
+        let startW = this.treeWidth;
+        const finish = () => {
+            if (draggingId === null)
+                return;
+            try {
+                this.resizerEl.releasePointerCapture(draggingId);
+            }
+            catch { /* 已释放 */ }
+            draggingId = null;
+            this.resizerEl.classList.remove("is-dragging");
+            document.body.classList.remove("is-resizing");
+        };
         this.resizerEl.addEventListener("pointerdown", (startEv) => {
             if (!this.canResize)
                 return;
             startEv.preventDefault();
-            const startX = startEv.clientX;
-            const startW = this.treeWidth;
+            draggingId = startEv.pointerId;
+            startX = startEv.clientX;
+            startW = this.treeWidth;
+            try {
+                this.resizerEl.setPointerCapture(startEv.pointerId);
+            }
+            catch { /* 降级 */ }
             this.resizerEl.classList.add("is-dragging");
             document.body.classList.add("is-resizing");
-            const onMove = (ev) => {
-                this.treeWidth = clampTreeWidth(startW, startX - ev.clientX);
-                this.paneEl.style.width = `${this.treeWidth}px`;
-            };
-            const onUp = () => {
-                this.resizerEl.classList.remove("is-dragging");
-                document.body.classList.remove("is-resizing");
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", onUp);
-            };
-            window.addEventListener("pointermove", onMove);
-            window.addEventListener("pointerup", onUp);
         });
+        this.resizerEl.addEventListener("pointermove", (ev) => {
+            if (draggingId !== ev.pointerId)
+                return;
+            this.treeWidth = clampTreeWidth(startW, startX - ev.clientX);
+            this.paneEl.style.width = `${this.treeWidth}px`;
+        });
+        this.resizerEl.addEventListener("pointerup", finish);
+        this.resizerEl.addEventListener("pointercancel", finish);
+        this.resizerEl.addEventListener("lostpointercapture", finish);
     }
     renderRow(row) {
         if (row.kind === "notice") {

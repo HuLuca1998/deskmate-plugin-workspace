@@ -87,6 +87,33 @@ export const KEYWORDS = {
         "auto", "new", "delete", "true", "false", "nullptr", "null", "this", "final", "override",
     ]),
 };
+const EXT_DISPLAY = {
+    ".ts": "TypeScript", ".mts": "TypeScript", ".cts": "TypeScript", ".tsx": "TSX",
+    ".js": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript", ".jsx": "JSX",
+    ".json": "JSON", ".jsonc": "JSONC",
+    ".css": "CSS", ".scss": "SCSS", ".less": "Less",
+    ".html": "HTML", ".htm": "HTML", ".xml": "XML", ".svg": "SVG",
+    ".md": "Markdown", ".mdx": "MDX", ".markdown": "Markdown",
+    ".sh": "Shell", ".bash": "Bash", ".zsh": "Zsh",
+    ".py": "Python", ".rs": "Rust", ".go": "Go",
+    ".yml": "YAML", ".yaml": "YAML", ".toml": "TOML", ".sql": "SQL",
+    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++",
+    ".java": "Java", ".swift": "Swift", ".kt": "Kotlin",
+    ".diff": "Diff", ".patch": "Patch", ".csv": "CSV", ".tsv": "TSV",
+};
+/** 供底栏展示的准确语言名称（区分 .js 与 .ts、.svg 与 .html 等）。 */
+export function languageDisplayName(filePath) {
+    const name = baseName(filePath).toLowerCase();
+    if (name === "makefile")
+        return "Makefile";
+    if (name === "dockerfile")
+        return "Dockerfile";
+    if (name === ".gitignore")
+        return "GitIgnore";
+    if (name === ".env" || name.startsWith(".env."))
+        return "Env";
+    return EXT_DISPLAY[fileExt(filePath)] ?? "纯文本";
+}
 export function detectLanguage(filePath) {
     const name = baseName(filePath).toLowerCase();
     if (name === "makefile" || name === "dockerfile")

@@ -1,6 +1,6 @@
 import { buildImageContentUrl, prepareTextPreview } from "../core/files-state.ts";
-import { formatBytes, isPreviewImage } from "../core/format.ts";
-import { tokenizeLine, type LanguageId, type LineState } from "../core/highlight.ts";
+import { formatApiError, formatBytes, isPreviewImage } from "../core/format.ts";
+import { languageDisplayName, tokenizeLine, type LanguageId, type LineState } from "../core/highlight.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import { computeLineScrollTop, computeVisibleLines } from "../core/open-follow.ts";
 import { isNotFoundError, isNotGrantedError, isTooLargeError, type PluginContext } from "../sdk/deskmate.ts";
@@ -73,7 +73,7 @@ export async function fetchPreviewState(
     if (isNotGrantedError(err)) return { status: "unauthorized" };
     if (isNotFoundError(err)) return { status: "missing", state: { path: relPath, kind: "missing" } };
     if (isTooLargeError(err)) return { status: "ok", state: { path: relPath, kind: "too-large" } };
-    return { status: "ok", state: { path: relPath, kind: "error", errorText: err instanceof Error ? err.message : "读取文件失败" } };
+    return { status: "ok", state: { path: relPath, kind: "error", errorText: formatApiError(err, "读取文件失败，请稍后重试。") } };
   }
 }
 
@@ -266,7 +266,7 @@ export class FilesPreviewView {
     const lang = preview.lang ?? "plain";
     const states = preview.lineStates ?? new Uint8Array(lines.length);
     const digits = preview.gutterDigits ?? String(Math.max(1, lines.length)).length;
-    const badge = preview.plainFallback ? "纯文本" : preview.isMarkdown ? "Markdown · 源码" : lang.toUpperCase();
+    const badge = preview.plainFallback ? "纯文本" : preview.isMarkdown ? "Markdown · 源码" : languageDisplayName(preview.path);
     this.footerEl.hidden = false;
     this.footerEl.replaceChildren(el("span", "mono", `${badge} · ${lines.length.toLocaleString()} 行`), el("span", "mono", `${formatBytes(preview.size ?? 0)} · 只读`));
 

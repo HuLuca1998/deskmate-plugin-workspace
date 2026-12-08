@@ -1,6 +1,6 @@
 import { buildImageContentUrl, prepareTextPreview } from "../core/files-state.js";
-import { formatBytes, isPreviewImage } from "../core/format.js";
-import { tokenizeLine } from "../core/highlight.js";
+import { formatApiError, formatBytes, isPreviewImage } from "../core/format.js";
+import { languageDisplayName, tokenizeLine } from "../core/highlight.js";
 import { isMarkdownFile } from "../core/markdown.js";
 import { computeLineScrollTop, computeVisibleLines } from "../core/open-follow.js";
 import { isNotFoundError, isNotGrantedError, isTooLargeError } from "../sdk/deskmate.js";
@@ -52,7 +52,7 @@ export async function fetchPreviewState(ctx, projectId, relPath, bustImageCache,
             return { status: "missing", state: { path: relPath, kind: "missing" } };
         if (isTooLargeError(err))
             return { status: "ok", state: { path: relPath, kind: "too-large" } };
-        return { status: "ok", state: { path: relPath, kind: "error", errorText: err instanceof Error ? err.message : "读取文件失败" } };
+        return { status: "ok", state: { path: relPath, kind: "error", errorText: formatApiError(err, "读取文件失败，请稍后重试。") } };
     }
 }
 /** 文件页预览面板：代码虚拟滚动高亮、行定位柔闪、零依赖 Markdown 渲染与图片预览。 */
@@ -249,7 +249,7 @@ export class FilesPreviewView {
         const lang = preview.lang ?? "plain";
         const states = preview.lineStates ?? new Uint8Array(lines.length);
         const digits = preview.gutterDigits ?? String(Math.max(1, lines.length)).length;
-        const badge = preview.plainFallback ? "纯文本" : preview.isMarkdown ? "Markdown · 源码" : lang.toUpperCase();
+        const badge = preview.plainFallback ? "纯文本" : preview.isMarkdown ? "Markdown · 源码" : languageDisplayName(preview.path);
         this.footerEl.hidden = false;
         this.footerEl.replaceChildren(el("span", "mono", `${badge} · ${lines.length.toLocaleString()} 行`), el("span", "mono", `${formatBytes(preview.size ?? 0)} · 只读`));
         const effectiveWrap = wordWrap && !preview.plainFallback;

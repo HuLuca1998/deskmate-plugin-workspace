@@ -1,5 +1,5 @@
 import { pickInitialFile } from "../core/files-state.js";
-import { normalizeRelPath } from "../core/format.js";
+import { formatApiError, normalizeRelPath } from "../core/format.js";
 import { classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage } from "../core/git-status.js";
 import { isMarkdownFile } from "../core/markdown.js";
 import { ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir, pauseFollowOnInteraction, readFollowEnabled, shouldAcceptOpen, toggleFollowState, } from "../core/open-follow.js";
@@ -111,10 +111,11 @@ const host = new WorkspacePageHost({
                 return "other";
             if (isNotGrantedError(err))
                 return "unauthorized";
-            host.setMode("empty-projects");
+            host.setMode("error");
             overlayStage.replaceChildren(buildStateView({
                 iconName: "alert", tone: "danger", title: "读取项目失败",
-                desc: err instanceof Error ? err.message : "请确认项目目录存在且可读。",
+                desc: formatApiError(err, "请确认项目目录存在且可读。"),
+                extra: [iconButton("refresh", "重试读取项目", () => void host.reloadProject(false))],
             }));
             return "other";
         }
@@ -330,6 +331,9 @@ async function fetchDir(projectId, dir) {
         if (dir && isNotFoundError(err)) {
             treeStore.expanded.delete(dir);
             treeStore.listings.delete(dir);
+        }
+        else if (!hadListing) {
+            treeStore.setDirError(dir, formatApiError(err, "目录读取失败"));
         }
         rebuildTreeRows(true);
         return false;

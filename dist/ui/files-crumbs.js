@@ -8,6 +8,7 @@ export class BreadcrumbController {
     rootEl;
     callbacks;
     openPopover = null;
+    popSeq = 0;
     lastPath = "";
     onDocClick;
     constructor(callbacks) {
@@ -25,6 +26,7 @@ export class BreadcrumbController {
         return this.openPopover !== null;
     }
     close() {
+        this.popSeq++;
         if (this.openPopover) {
             this.openPopover.remove();
             this.openPopover = null;
@@ -80,8 +82,9 @@ export class BreadcrumbController {
     }
     async openSiblingMenu(anchor, dir, activePath) {
         this.close();
+        const seq = ++this.popSeq;
         const listing = await this.callbacks.getListing(dir);
-        if (!listing)
+        if (!listing || seq !== this.popSeq)
             return;
         const pop = el("div", "crumb-popover");
         pop.setAttribute("role", "menu");

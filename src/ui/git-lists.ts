@@ -261,6 +261,9 @@ export function renderRefsList(
     refs: readonly WorkspaceRef[];
     worktrees: readonly WorkspaceWorktree[];
     stashes: readonly WorkspaceStash[];
+    refsError?: string;
+    wtError?: string;
+    stashError?: string;
   },
 ): void {
   container.replaceChildren();
@@ -277,7 +280,8 @@ export function renderRefsList(
 
   const localGroup = el("div", "ref-group");
   localGroup.appendChild(buildGroupHead("本地分支", localRefs.length, "git-branch"));
-  if (localRefs.length === 0) localGroup.appendChild(el("div", "ref-empty", "无本地分支"));
+  if (opts.refsError) localGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+  else if (localRefs.length === 0) localGroup.appendChild(el("div", "ref-empty", "无本地分支"));
   else for (const r of localRefs) {
     const row = el("div", `ref-row${r.current ? " is-current" : ""}`);
     row.appendChild(el("span", `ref-dot${r.current ? " is-on" : ""}`));
@@ -293,7 +297,8 @@ export function renderRefsList(
 
   const remoteGroup = el("div", "ref-group");
   remoteGroup.appendChild(buildGroupHead("远程分支", remoteRefs.length, "cloud"));
-  if (remoteRefs.length === 0) remoteGroup.appendChild(el("div", "ref-empty", "无远程分支"));
+  if (opts.refsError) remoteGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.refsError}`));
+  else if (remoteRefs.length === 0) remoteGroup.appendChild(el("div", "ref-empty", "无远程分支"));
   else for (const r of remoteRefs) {
     const row = el("div", "ref-row");
     const name = el("span", "ref-name mono", r.name);
@@ -305,7 +310,8 @@ export function renderRefsList(
 
   const wtGroup = el("div", "ref-group");
   wtGroup.appendChild(buildGroupHead("工作树", opts.worktrees.length, "layers"));
-  if (opts.worktrees.length === 0) wtGroup.appendChild(el("div", "ref-empty", "无额外工作树"));
+  if (opts.wtError) wtGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.wtError}`));
+  else if (opts.worktrees.length === 0) wtGroup.appendChild(el("div", "ref-empty", "无额外工作树"));
   else for (const wt of opts.worktrees) {
     const summary = formatWorktreeSummary(wt);
     const row = el("div", "ref-row is-multi");
@@ -321,7 +327,8 @@ export function renderRefsList(
 
   const stashGroup = el("div", "ref-group");
   stashGroup.appendChild(buildGroupHead("暂存栈（Stash）", opts.stashes.length, "archive"));
-  if (opts.stashes.length === 0) stashGroup.appendChild(el("div", "ref-empty", "暂无 Stash 记录"));
+  if (opts.stashError) stashGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.stashError}`));
+  else if (opts.stashes.length === 0) stashGroup.appendChild(el("div", "ref-empty", "暂无 Stash 记录"));
   else for (const st of opts.stashes) {
     const row = el("div", "ref-row is-multi");
     const top = el("div", "ref-row-top");

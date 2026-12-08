@@ -156,6 +156,7 @@ export class FileTreeStore {
   readonly expanded = new Set<string>();
   readonly listings = new Map<string, WorkspaceListing>();
   readonly loading = new Set<string>();
+  readonly dirErrors = new Map<string, string>();
   selectedPath: string | null = null;
   private ignoreRules: readonly GitIgnoreRule[] = [];
   private readonly ruleIgnored = new Map<string, Set<string>>();
@@ -164,6 +165,7 @@ export class FileTreeStore {
     this.expanded.clear();
     this.listings.clear();
     this.loading.clear();
+    this.dirErrors.clear();
     this.ruleIgnored.clear();
     this.selectedPath = null;
   }
@@ -192,7 +194,14 @@ export class FileTreeStore {
     const key = normalizeRelPath(dir);
     this.listings.set(key, listing);
     this.loading.delete(key);
+    this.dirErrors.delete(key);
     this.cacheDirIgnored(key, listing);
+  }
+
+  setDirError(dir: string, message: string): void {
+    const key = normalizeRelPath(dir);
+    this.loading.delete(key);
+    this.dirErrors.set(key, message);
   }
 
   private cacheDirIgnored(dir: string, listing: WorkspaceListing): void {
@@ -370,7 +379,21 @@ export class FileTreeStore {
 
     const visit = (curDir: string, depth: number): void => {
       const listing = this.listings.get(curDir);
-      if (!listing) return;
+      if (!listing) {
+        const dirErr = this.dirErrors.get(curDir);
+        if (dirErr && !query) {
+          rows.push({
+            path: `${curDir ? `${curDir}/` : ""}__error__`,
+            name: `读取失败：${dirErr}`,
+            kind: "notice",
+            depth,
+            expanded: false,
+            loading: false,
+            ignored: false,
+          });
+        }
+        return;
+      }
       const dirIgnored = this.ruleIgnored.get(curDir);
 
       for (const entry of listing.entries) {

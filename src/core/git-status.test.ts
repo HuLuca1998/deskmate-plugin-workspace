@@ -50,6 +50,10 @@ describe("classifyGitStatus 状态归类与脏目录计算", () => {
       [["notes/todo.md", "?", "ok"]],
     );
     assert.equal(res.ignoredPaths.has("dist/out.js"), true);
+    // 两页状态字母统一：未跟踪 ?、冲突 U、忽略无字母
+    assert.equal(res.fileDecorations.get("notes/todo.md")?.badge, "?");
+    assert.equal(res.fileDecorations.get("src/conflict.ts")?.badge, "U");
+    assert.equal(res.fileDecorations.get("dist/out.js")?.badge, "");
     // 去重后共有 6 个改动路径（dist/out.js 被忽略不计）
     assert.equal(res.totalChanges, 6);
     // 目录脏点按最高严重度聚合：src 含 danger（冲突/删除），notes 只有 untracked (ok)

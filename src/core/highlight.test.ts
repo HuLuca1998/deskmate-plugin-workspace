@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeLineStates, detectLanguage, tokenizeLine } from "./highlight.ts";
+import { computeLineStates, detectLanguage, languageDisplayName, tokenizeLine } from "./highlight.ts";
 
 describe("代码高亮器（零依赖主题词法切分）", () => {
   it("按扩展名和特殊文件名识别语言", () => {
@@ -55,5 +55,36 @@ describe("代码高亮器（零依赖主题词法切分）", () => {
     assert.ok(longLine.length > 2000);
     const tokens = tokenizeLine(longLine, "ts", 0);
     assert.deepEqual(tokens, [{ type: "plain", text: longLine }]);
+  });
+
+  it("底栏语言显示名区分 .js/.ts、.svg/.html", () => {
+    assert.equal(languageDisplayName("app.js"), "JavaScript");
+    assert.equal(languageDisplayName("app.ts"), "TypeScript");
+    assert.equal(languageDisplayName("icon.svg"), "SVG");
+    assert.equal(languageDisplayName("index.html"), "HTML");
+    assert.equal(languageDisplayName("unknown.xyz"), "纯文本");
+  });
+
+  it("正则字面量 /\\/\\*/ 不误触发块注释，跨行模板字符串保持字符串态", () => {
+    const lines = [
+      "const re = /\\/\\*/g;",
+      "const ok = 1;",
+      "const tpl = `first line",
+      "const stillString = 2;",
+      "end`; const after = 3;",
+    ];
+    const states = computeLineStates(lines, "ts");
+    assert.deepEqual(Array.from(states), [0, 0, 0, 2, 2]);
+
+    const t1 = tokenizeLine(lines[0]!, "ts", 0);
+    assert.equal(t1.some((t) => t.type === "com"), false);
+    assert.equal(t1.find((t) => t.text === "/\\/\\*/g")?.type, "str");
+
+    const t3 = tokenizeLine(lines[3]!, "ts", states[3] as 0 | 1 | 2);
+    assert.deepEqual(t3, [{ type: "str", text: "const stillString = 2;" }]);
+
+    const t4 = tokenizeLine(lines[4]!, "ts", states[4] as 0 | 1 | 2);
+    assert.equal(t4[0]?.type, "str");
+    assert.equal(t4.find((t) => t.text === "const")?.type, "kw");
   });
 });

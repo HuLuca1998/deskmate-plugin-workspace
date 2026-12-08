@@ -76,3 +76,41 @@ export function formatRelativeTime(unixSec, nowSec = Math.floor(Date.now() / 100
 export function shortOid(oid) {
     return oid ? oid.slice(0, 7) : "";
 }
+const ERR_BY_CODE = {
+    40001: "请求格式异常，请稍后重试。",
+    40005: "文件路径无效或超出了当前项目目录。",
+    40303: "当前项目尚未授权访问，请先允许只读权限。",
+    40408: "找不到指定的文件或目录。",
+    41300: "文件体积超出预览上限。",
+    42204: "目标不是普通文件，无法读取内容。",
+    42205: "当前项目不在 Git 仓库中。",
+    50211: "Git 命令执行失败，请检查仓库状态后重试。",
+    50401: "Git 响应超时，仓库可能较大，请稍后重试。",
+};
+const ERR_BY_KEY = {
+    "err.request.badJson": ERR_BY_CODE[40001],
+    "err.workspace.badPath": ERR_BY_CODE[40005],
+    "err.workspace.notGranted": ERR_BY_CODE[40303],
+    "err.workspace.notFound": ERR_BY_CODE[40408],
+    "err.request.tooLarge": ERR_BY_CODE[41300],
+    "err.workspace.notFile": ERR_BY_CODE[42204],
+    "err.git.notRepo": ERR_BY_CODE[42205],
+    "err.git.failed": ERR_BY_CODE[50211],
+    "err.git.timeout": ERR_BY_CODE[50401],
+};
+/** 将宿主 API 错误码或词条键映射为可读中文句子，绝不向用户暴露 err.xxx 键名。 */
+export function formatApiError(err, fallback = "操作失败，请稍后重试。") {
+    if (err && typeof err === "object") {
+        const e = err;
+        const code = typeof e.code === "number" ? e.code : undefined;
+        const msg = typeof e.message === "string" ? e.message.trim() : "";
+        const mapped = (code !== undefined ? ERR_BY_CODE[code] : undefined) ?? (msg ? ERR_BY_KEY[msg] : undefined);
+        if (mapped) {
+            const detail = typeof e.params?.detail === "string" ? e.params.detail.trim() : "";
+            return detail && (code === 50211 || msg === "err.git.failed") ? `${mapped}（${detail}）` : mapped;
+        }
+        if (msg && !/^err\.[a-z0-9_.-]+$/i.test(msg))
+            return msg;
+    }
+    return fallback;
+}
