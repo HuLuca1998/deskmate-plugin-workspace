@@ -291,8 +291,8 @@ export class FileTreeStore {
       if (!listing) return;
 
       for (const entry of listing.entries) {
-        // 永远不把 .git 元数据目录展给普通文件树
-        if (entry.name === ".git" && entry.kind === "dir") continue;
+        // 永远不把 .git 元数据目录或 worktree .git 文件展给普通文件树
+        if (entry.name === ".git") continue;
 
         const fullPath = dir ? `${dir}/${entry.name}` : entry.name;
         const isDir = entry.kind === "dir";

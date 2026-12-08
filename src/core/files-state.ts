@@ -4,6 +4,7 @@
 import type { WorkspaceEntry } from "../sdk/deskmate.ts";
 import { isPreviewImage } from "./format.ts";
 import { computeLineStates, detectLanguage, type LanguageId } from "./highlight.ts";
+import { exceedsRichPreviewLimit } from "./markdown.ts";
 import type { FlatTreeRow } from "./tree.ts";
 
 export const TREE_MIN_WIDTH = 180;
@@ -23,6 +24,7 @@ export interface PreparedTextPreview {
   lineStates: Uint8Array;
   lang: LanguageId;
   gutterDigits: number;
+  plainFallback: boolean;
 }
 
 export interface FilteredSiblingList {
@@ -83,11 +85,16 @@ export function buildImageContentUrl(baseUrl: string, cacheBustTs?: number): str
   return `${baseUrl}${sep}t=${cacheBustTs}`;
 }
 
-/** 统一文本换行符并预扫描跨行块注释状态与行号位数。 */
-export function prepareTextPreview(relPath: string, text: string): PreparedTextPreview {
+/** 统一文本换行符并预扫描跨行块注释状态与行号位数；超 2 MiB 或 5 万行退回虚拟纯文本。 */
+export function prepareTextPreview(
+  relPath: string,
+  text: string,
+  sizeBytes?: number,
+): PreparedTextPreview {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const lang = detectLanguage(relPath);
-  const lineStates = computeLineStates(lines, lang);
+  const plainFallback = exceedsRichPreviewLimit(lines.length, sizeBytes);
+  const lang: LanguageId = plainFallback ? "plain" : detectLanguage(relPath);
+  const lineStates = plainFallback ? new Uint8Array(lines.length) : computeLineStates(lines, lang);
   const gutterDigits = String(Math.max(1, lines.length)).length;
-  return { lines, lineStates, lang, gutterDigits };
+  return { lines, lineStates, lang, gutterDigits, plainFallback };
 }

@@ -20,6 +20,7 @@ import {
 
 export {
   detectLanguage,
+  resolveFenceLanguage,
   type LanguageId,
   type LineState,
   type Token,
