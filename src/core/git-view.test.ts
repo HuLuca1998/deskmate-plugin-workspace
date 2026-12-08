@@ -9,6 +9,7 @@ import {
   planGitInvalidation,
   resolveSelectedDiffTarget,
   sectionLabel,
+  shouldStartWatch,
 } from "./git-view.ts";
 
 function makeNotice(overrides: Partial<WorkspaceInvalidation> = {}): WorkspaceInvalidation {
@@ -139,5 +140,13 @@ describe("git-view 纯逻辑", () => {
     assert.equal(hasMoreCommitPages(false, 30, 30), true);
     assert.equal(hasMoreCommitPages(false, 29, 30), false);
     assert.equal(hasMoreCommitPages(true, 30, 30), false);
+  });
+
+  it("shouldStartWatch 同一项目已订阅时不重复订阅，防止 resync 死循环", () => {
+    assert.equal(shouldStartWatch(null, "p1", true), true);
+    assert.equal(shouldStartWatch("p1", "p1", true), false);
+    assert.equal(shouldStartWatch("p1", "p2", true), true);
+    assert.equal(shouldStartWatch(null, "p1", false), false);
+    assert.equal(shouldStartWatch("p1", "p2", false), false);
   });
 });

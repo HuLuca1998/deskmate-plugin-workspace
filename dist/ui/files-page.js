@@ -1,6 +1,7 @@
 import { buildImageContentUrl, pickInitialFile, prepareTextPreview, } from "../core/files-state.js";
 import { isPreviewImage } from "../core/format.js";
 import { classifyGitStatus } from "../core/git-status.js";
+import { shouldStartWatch } from "../core/git-view.js";
 import { readSettings } from "../core/settings.js";
 import { FileTreeStore, parseGitIgnore, } from "../core/tree.js";
 import { connect, isNotFoundError, isNotGrantedError, isTooLargeError, } from "../sdk/deskmate.js";
@@ -23,6 +24,7 @@ let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
 let currentPreview = null;
 let flatRows = [];
 let unwatch = null;
+let watchedProject = null;
 let loadToken = 0;
 let previewToken = 0;
 const treeStore = new FileTreeStore();
@@ -311,11 +313,18 @@ function stopWatch() {
         unwatch();
         unwatch = null;
     }
+    watchedProject = null;
 }
 function startWatch(projectId) {
-    stopWatch();
-    if (!ctx.ui.visible())
+    const visible = ctx.ui.visible();
+    if (!visible) {
+        stopWatch();
         return;
+    }
+    if (!shouldStartWatch(watchedProject, projectId, visible))
+        return;
+    stopWatch();
+    watchedProject = projectId;
     unwatch = ctx.workspace.watch(projectId, (notice) => {
         void handleInvalidation(projectId, notice);
     });

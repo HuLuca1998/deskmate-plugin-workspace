@@ -122,3 +122,16 @@ export function hasMoreCommitPages(
 ): boolean {
   return !isSubdir && pageSize > 0 && fetchedCount >= pageSize;
 }
+
+/**
+ * 判断是否需要建立新的工作区监听：
+ * 页面不可见时不监听；已在监听同一个项目时不重复退订再订阅，
+ * 避免宿主 watch 成功后下发初始 resyncRequired 触发「重拉 → 重订 → 再 resync」死循环。
+ */
+export function shouldStartWatch(
+  activeWatchedProject: string | null,
+  nextProject: string,
+  visible: boolean,
+): boolean {
+  return visible && activeWatchedProject !== nextProject;
+}

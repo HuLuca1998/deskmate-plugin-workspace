@@ -8,6 +8,7 @@ import {
   hasMoreCommitPages,
   planGitInvalidation,
   resolveSelectedDiffTarget,
+  shouldStartWatch,
   type SelectedDiffTarget,
 } from "../core/git-view.ts";
 import {
@@ -61,6 +62,7 @@ let currentParsedDiff: ParsedDiff | null = null;
 let currentDiffTruncated = false;
 
 let unwatch: (() => void) | null = null;
+let watchedProject: string | null = null;
 let loadToken = 0;
 let diffToken = 0;
 
@@ -218,10 +220,14 @@ async function openDiff(target: SelectedDiffTarget): Promise<void> {
   if (!currentProject) return;
   const projectId = currentProject;
   const token = ++diffToken;
+  const sameTarget =
+    selectedDiff?.path === target.path &&
+    selectedDiff?.section === target.section &&
+    selectedDiff?.origPath === target.origPath;
   selectedDiff = target;
   if (activeTab === "changes") renderLeftContent();
 
-  detailView.showTargetHeader(target);
+  if (!sameTarget) detailView.showTargetHeader(target);
 
   try {
     let parsed: ParsedDiff;
@@ -284,11 +290,18 @@ function stopWatch(): void {
     unwatch();
     unwatch = null;
   }
+  watchedProject = null;
 }
 
 function startWatch(projectId: string): void {
+  const visible = ctx.ui.visible();
+  if (!visible) {
+    stopWatch();
+    return;
+  }
+  if (!shouldStartWatch(watchedProject, projectId, visible)) return;
   stopWatch();
-  if (!ctx.ui.visible()) return;
+  watchedProject = projectId;
   unwatch = ctx.workspace.watch(projectId, (notice) => {
     void handleInvalidation(projectId, notice);
   });

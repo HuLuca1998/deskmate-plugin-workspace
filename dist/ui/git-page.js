@@ -1,6 +1,6 @@
 import { buildUntrackedDiff, parseUnifiedDiff } from "../core/diff.js";
 import { classifyGitStatus, summarizeBranch, } from "../core/git-status.js";
-import { hasMoreCommitPages, planGitInvalidation, resolveSelectedDiffTarget, } from "../core/git-view.js";
+import { hasMoreCommitPages, planGitInvalidation, resolveSelectedDiffTarget, shouldStartWatch, } from "../core/git-view.js";
 import { connect, isNotGitRepoError, isNotGrantedError, } from "../sdk/deskmate.js";
 import { GitDetailView } from "./git-detail.js";
 import { renderBranchSummary, renderChangesList, renderHistoryList, renderRefsList, } from "./git-lists.js";
@@ -28,6 +28,7 @@ let selectedCommit = null;
 let currentParsedDiff = null;
 let currentDiffTruncated = false;
 let unwatch = null;
+let watchedProject = null;
 let loadToken = 0;
 let diffToken = 0;
 // —— 顶层 DOM 骨架 ——
@@ -170,10 +171,14 @@ async function openDiff(target) {
         return;
     const projectId = currentProject;
     const token = ++diffToken;
+    const sameTarget = selectedDiff?.path === target.path &&
+        selectedDiff?.section === target.section &&
+        selectedDiff?.origPath === target.origPath;
     selectedDiff = target;
     if (activeTab === "changes")
         renderLeftContent();
-    detailView.showTargetHeader(target);
+    if (!sameTarget)
+        detailView.showTargetHeader(target);
     try {
         let parsed;
         let truncated = false;
@@ -240,11 +245,18 @@ function stopWatch() {
         unwatch();
         unwatch = null;
     }
+    watchedProject = null;
 }
 function startWatch(projectId) {
-    stopWatch();
-    if (!ctx.ui.visible())
+    const visible = ctx.ui.visible();
+    if (!visible) {
+        stopWatch();
         return;
+    }
+    if (!shouldStartWatch(watchedProject, projectId, visible))
+        return;
+    stopWatch();
+    watchedProject = projectId;
     unwatch = ctx.workspace.watch(projectId, (notice) => {
         void handleInvalidation(projectId, notice);
     });

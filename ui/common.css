@@ -368,6 +368,9 @@ body.is-resizing {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
 ::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--foreground) 16%, transparent);
   border-radius: 999px;

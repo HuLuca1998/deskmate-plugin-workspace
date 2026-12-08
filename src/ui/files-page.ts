@@ -5,6 +5,7 @@ import {
 } from "../core/files-state.ts";
 import { isPreviewImage } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
+import { shouldStartWatch } from "../core/git-view.ts";
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import {
   FileTreeStore,
@@ -45,6 +46,7 @@ let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
 let currentPreview: PreviewState | null = null;
 let flatRows: FlatTreeRow[] = [];
 let unwatch: (() => void) | null = null;
+let watchedProject: string | null = null;
 let loadToken = 0;
 let previewToken = 0;
 
@@ -333,11 +335,18 @@ function stopWatch(): void {
     unwatch();
     unwatch = null;
   }
+  watchedProject = null;
 }
 
 function startWatch(projectId: string): void {
+  const visible = ctx.ui.visible();
+  if (!visible) {
+    stopWatch();
+    return;
+  }
+  if (!shouldStartWatch(watchedProject, projectId, visible)) return;
   stopWatch();
-  if (!ctx.ui.visible()) return;
+  watchedProject = projectId;
   unwatch = ctx.workspace.watch(projectId, (notice) => {
     void handleInvalidation(projectId, notice);
   });
