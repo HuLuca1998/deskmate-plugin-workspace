@@ -6,6 +6,7 @@ import {
   clampTreeWidth,
   classifyTreeItemIcon,
   filterSiblingEntries,
+  parseCsv,
   pickInitialFile,
   prepareTextPreview,
   TREE_MAX_WIDTH,
@@ -86,5 +87,14 @@ describe("files-state 纯逻辑", () => {
 
     const many = prepareTextPreview("plain.txt", new Array(100).fill("x").join("\n"));
     assert.equal(many.gutterDigits, 3);
+  });
+
+  it("parseCsv 支持引号转义、CRLF 与按上限截断行数", () => {
+    const csv = 'name,note\r\n"a,b","say ""hi"""\r\nc,d\r\ne,f\r\n';
+    const parsed = parseCsv(csv, ",", 2);
+    assert.deepEqual(parsed.headers, ["name", "note"]);
+    assert.deepEqual(parsed.rows, [["a,b", 'say "hi"'], ["c", "d"]]);
+    assert.equal(parsed.totalRows, 3);
+    assert.equal(parsed.truncated, true);
   });
 });

@@ -78,6 +78,68 @@
   color: var(--foreground);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
 }
+.md-seg-btn.has-changes { position: relative; }
+.md-seg-btn.has-changes::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--warn);
+}
+
+/* 统一兜底信息卡元信息表 */
+.info-meta-grid {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 5px 10px;
+  font-size: 11px;
+  text-align: left;
+}
+.info-meta-grid dt { color: var(--muted-foreground); }
+.info-meta-grid dd { color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 按需加载的 CSV / TSV 表格预览（表头冻结） */
+.csv-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--background); }
+.csv-table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.csv-table th, .csv-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  text-align: left;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.csv-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--card);
+  font-weight: 600;
+  color: var(--foreground);
+  border-bottom: 1px solid var(--border-strong);
+}
+.csv-table tbody tr:hover td { background: var(--secondary); }
+.csv-rn { color: var(--muted-foreground); text-align: right !important; width: 42px; user-select: none; }
+.csv-trunc-note {
+  position: sticky;
+  left: 0;
+  padding: 8px 12px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  border-top: 1px solid var(--border);
+}
 
 /* 同级快速跳转弹层 */
 .crumb-popover {

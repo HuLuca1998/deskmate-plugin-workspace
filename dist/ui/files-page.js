@@ -2,12 +2,12 @@ import { pickInitialFile } from "../core/files-state.js";
 import { formatApiError, normalizeRelPath } from "../core/format.js";
 import { classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage } from "../core/git-status.js";
 import { isMarkdownFile } from "../core/markdown.js";
-import { ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir, pauseFollowOnInteraction, readFollowEnabled, shouldAcceptOpen, toggleFollowState, } from "../core/open-follow.js";
+import { ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir, pauseFollowOnInteraction, pickGitDiffForPath, readFollowEnabled, shouldAcceptOpen, toggleFollowState, } from "../core/open-follow.js";
 import { readSettings } from "../core/settings.js";
 import { FileTreeStore, parseGitIgnore } from "../core/tree.js";
 import { connect, isNotFoundError, isNotGrantedError } from "../sdk/deskmate.js";
 import { BreadcrumbController } from "./files-crumbs.js";
-import { fetchPreviewState, FilesPreviewView } from "./files-preview.js";
+import { FilesPreviewView, loadPreview } from "./files-preview.js";
 import { FilesTreePane } from "./files-tree-pane.js";
 import { el, icon, iconButton } from "./icons.js";
 import { bindWidthBreakpoint, currentSelectionText, WorkspacePageHost } from "./page-runtime.js";
@@ -22,7 +22,9 @@ let filterQuery = "";
 let treeOpenWide = true;
 let drawerOpen = false;
 let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
-let currentPreview = null;
+let currentLoaded = null;
+let currentFilePath = null;
+let fileViewTab = "content";
 let mdMode = "rendered";
 let followState = { enabled: true, paused: false };
 let flatRows = [];
@@ -38,6 +40,14 @@ const stage = el("main", "files-stage");
 const overlayStage = el("div", "overlay-stage");
 overlayStage.hidden = true;
 const topbarSep = el("span", "topbar-sep");
+// 同一文件顶栏「内容 / Git 改动」两段切换（设计稿 D）
+const fileViewSeg = el("div", "md-seg file-view-seg");
+fileViewSeg.setAttribute("role", "group");
+fileViewSeg.setAttribute("aria-label", "文件视图切换");
+fileViewSeg.hidden = true;
+const contentTabBtn = iconButton("file-code", "查看文件内容", () => setFileViewTab("content"), "md-seg-btn");
+const diffTabBtn = iconButton("git-diff", "查看此文件的 Git 改动", () => setFileViewTab("diff"), "md-seg-btn");
+fileViewSeg.append(contentTabBtn, diffTabBtn);
 const mdSeg = el("div", "md-seg");
 mdSeg.setAttribute("role", "group");
 mdSeg.setAttribute("aria-label", "Markdown 视图模式");
@@ -96,7 +106,9 @@ const host = new WorkspacePageHost({
         const prevExpanded = keepSelection ? [...treeStore.expanded] : [];
         if (!keepSelection) {
             treeStore.reset();
-            currentPreview = null;
+            currentLoaded = null;
+            currentFilePath = null;
+            fileViewTab = "content";
             filterQuery = "";
             treePane.clearFilter();
         }
@@ -132,7 +144,7 @@ const host = new WorkspacePageHost({
         return "ready";
     },
     onDefaultAfterLoad: async (_projectId, keepSelection) => {
-        const prevFile = keepSelection ? currentPreview?.path ?? null : null;
+        const prevFile = keepSelection ? currentFilePath : null;
         if (prevFile) {
             await openFile(prevFile, { preserveScroll: true });
             return;
@@ -142,7 +154,8 @@ const host = new WorkspacePageHost({
             await openFile(firstFile.path, { preserveScroll: false });
         else {
             crumbsCtrl.render("");
-            renderCurrentPreview(false, false);
+            previewView.renderEmpty();
+            syncToolButtons();
         }
     },
     onExecuteOpen: async (ev) => {
@@ -158,7 +171,7 @@ const host = new WorkspacePageHost({
         const selection = currentSelectionText();
         return {
             page: "files", project: host.currentProject, projectName: host.projCtrl.nameOf(host.currentProject),
-            ...(currentPreview?.path ? { path: currentPreview.path } : {}),
+            ...(currentFilePath ? { path: currentFilePath } : {}),
             ...(lines ? { lines } : {}), ...(selection ? { selection } : {}),
         };
     },
@@ -222,16 +235,19 @@ const treePane = new FilesTreePane({
     },
     onUserInteract,
 });
-topActions.append(mdSeg, followBtn, wrapBtn, refreshBtn, toggleTreeBtn);
+topActions.append(fileViewSeg, mdSeg, followBtn, wrapBtn, refreshBtn, toggleTreeBtn);
 topbar.append(host.projCtrl.wrapEl, topbarSep, crumbsCtrl.rootEl, topActions);
 stage.append(previewView.rootEl, treePane.resizerEl, treePane.scrimEl, treePane.paneEl);
 app.append(topbar, stage, overlayStage);
 document.body.replaceChildren(app);
-globalThis.__WORKSPACE_METRICS__ = () => ({
-    treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
-    previewTotalLines: currentPreview?.lines?.length ?? 0, previewMountedLines: previewView.mountedLineCount(),
-    followMode: followVisualMode(followState),
-});
+globalThis.__WORKSPACE_METRICS__ = () => {
+    const pm = previewView.getMetrics();
+    return {
+        treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
+        previewTotalLines: pm.totalLines, previewMountedLines: pm.mountedLines,
+        followMode: followVisualMode(followState),
+    };
+};
 const onKeyDown = (ev) => {
     if (ev.key !== "Escape")
         return;
@@ -250,6 +266,14 @@ const stopBreakpoint = bindWidthBreakpoint(app, ctx, NARROW_BREAKPOINT, (narrow)
     syncLayout();
     crumbsCtrl.rerender();
 });
+function setFileViewTab(next) {
+    if (fileViewTab === next || !currentFilePath)
+        return;
+    fileViewTab = next;
+    syncToolButtons();
+    renderCurrentPreview(false, true);
+    host.pushViewNow();
+}
 function setMdMode(next) {
     if (mdMode === next)
         return;
@@ -270,13 +294,24 @@ function syncFollowButton() {
     followBtn.setAttribute("aria-label", label);
 }
 function syncToolButtons() {
-    const showMdSeg = host.mode === "ready" && currentPreview?.kind === "text" && Boolean(currentPreview.isMarkdown) && !currentPreview.plainFallback;
+    const ready = host.mode === "ready" && Boolean(currentFilePath);
+    const okLoaded = currentLoaded?.status === "ok" ? currentLoaded : null;
+    const isMd = okLoaded?.previewer.id === "markdown" && !okLoaded.data.plainFallback;
+    const isCodeLike = okLoaded?.previewer.id === "code" || okLoaded?.previewer.id === "markdown";
+    const hasDiff = Boolean(currentFilePath && pickGitDiffForPath(gitStatus, currentFilePath));
+    fileViewSeg.hidden = !ready;
+    contentTabBtn.classList.toggle("is-active", fileViewTab === "content");
+    contentTabBtn.setAttribute("aria-pressed", String(fileViewTab === "content"));
+    diffTabBtn.classList.toggle("is-active", fileViewTab === "diff");
+    diffTabBtn.classList.toggle("has-changes", hasDiff);
+    diffTabBtn.setAttribute("aria-pressed", String(fileViewTab === "diff"));
+    const showMdSeg = ready && fileViewTab === "content" && isMd;
     mdSeg.hidden = !showMdSeg;
     mdRenderBtn.classList.toggle("is-active", mdMode === "rendered");
     mdRenderBtn.setAttribute("aria-pressed", String(mdMode === "rendered"));
     mdSourceBtn.classList.toggle("is-active", mdMode === "source");
     mdSourceBtn.setAttribute("aria-pressed", String(mdMode === "source"));
-    wrapBtn.hidden = !(host.mode === "ready" && currentPreview?.kind === "text" && (!showMdSeg || mdMode === "source"));
+    wrapBtn.hidden = !(ready && fileViewTab === "content" && isCodeLike && (!showMdSeg || mdMode === "source"));
     wrapBtn.classList.toggle("is-on", settings.wordWrap);
     wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
     treePane.syncIgnoredButton(settings.showIgnored);
@@ -291,8 +326,12 @@ function syncLayout() {
     toggleTreeBtn.setAttribute("aria-label", toggleTreeBtn.title);
 }
 function renderCurrentPreview(preserveScroll, animateSwap) {
-    previewView.render(currentPreview, {
-        wordWrap: settings.wordWrap, mdMode, preserveScroll,
+    if (fileViewTab === "diff" && host.currentProject && currentFilePath) {
+        void previewView.renderGitDiff(ctx, host.currentProject, currentFilePath, gitStatus, previewAbort?.signal);
+        return;
+    }
+    previewView.renderContent(currentLoaded, {
+        mode: mdMode, wordWrap: settings.wordWrap, preserveScroll,
         savedScrollTop: preserveScroll ? previewView.getScrollTop() : 0, animateSwap,
     });
 }
@@ -332,9 +371,8 @@ async function fetchDir(projectId, dir) {
             treeStore.expanded.delete(dir);
             treeStore.listings.delete(dir);
         }
-        else if (!hadListing) {
+        else if (!hadListing)
             treeStore.setDirError(dir, formatApiError(err, "目录读取失败"));
-        }
         rebuildTreeRows(true);
         return false;
     }
@@ -375,6 +413,7 @@ async function revealAndOpenFile(rawPath, opts) {
         return;
     if (isMarkdownFile(relPath))
         mdMode = opts.line ? "source" : "rendered";
+    fileViewTab = "content";
     const found = await openFile(relPath, {
         preserveScroll: false, ...(opts.line ? { line: opts.line } : {}), animateSwap: opts.source !== "follow",
     });
@@ -395,6 +434,7 @@ async function revealAndOpenFile(rawPath, opts) {
     if (opts.source === "follow")
         treePane.flashPath(relPath);
 }
+/** 通过预览器登记表打开文件（约 20 行主流程）。 */
 async function openFile(relPath, opts) {
     const projectId = host.currentProject;
     if (!projectId)
@@ -406,39 +446,39 @@ async function openFile(relPath, opts) {
     const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
     treeStore.selectedPath = relPath;
     treePane.setSelectedPath(relPath);
-    const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll, ctrl.signal);
-    if (ctrl.signal.aborted || token !== previewToken || projectId !== host.currentProject || res.status === "aborted")
+    const loaded = await loadPreview({ ctx, projectId, path: relPath, bustImageCache: opts.preserveScroll, signal: ctrl.signal });
+    if (ctrl.signal.aborted || token !== previewToken || projectId !== host.currentProject || loaded.status === "aborted")
         return false;
-    if (res.status === "unauthorized") {
+    if (loaded.status === "unauthorized") {
         host.showUnauthorized(projectId);
         return false;
     }
-    currentPreview = res.state ?? null;
-    if (currentPreview?.kind === "text" && currentPreview.isMarkdown && !opts.preserveScroll) {
-        mdMode = opts.line ? "source" : "rendered";
+    currentLoaded = loaded;
+    currentFilePath = relPath;
+    if (!opts.preserveScroll) {
+        fileViewTab = "content";
+        if (isMarkdownFile(relPath))
+            mdMode = opts.line ? "source" : "rendered";
     }
     crumbsCtrl.render(relPath);
     syncToolButtons();
-    previewView.render(currentPreview, {
-        wordWrap: settings.wordWrap, mdMode, preserveScroll: opts.preserveScroll,
-        savedScrollTop, animateSwap: Boolean(opts.animateSwap),
-    });
-    if (res.status === "ok" && opts.line && currentPreview?.kind === "text")
+    renderCurrentPreview(opts.preserveScroll, Boolean(opts.animateSwap));
+    if (loaded.status === "ok" && opts.line && fileViewTab === "content")
         previewView.scrollToLine(opts.line);
     host.pushViewNow();
-    return res.status === "ok";
+    return loaded.status === "ok";
 }
 async function handleInvalidation(projectId, notice) {
     if (projectId !== host.currentProject || host.mode !== "ready")
         return;
-    const plan = treeStore.planInvalidation(notice, currentPreview?.path ?? null);
+    const plan = treeStore.planInvalidation(notice, currentFilePath);
     const tasks = [];
     if (plan.reloadGit)
         tasks.push(refreshGitStatus(projectId));
     for (const dir of plan.reloadDirs)
         tasks.push(fetchDir(projectId, dir));
-    if (plan.reloadOpenFile && currentPreview?.path)
-        tasks.push(openFile(currentPreview.path, { preserveScroll: true }));
+    if (plan.reloadOpenFile && currentFilePath)
+        tasks.push(openFile(currentFilePath, { preserveScroll: true }));
     await Promise.all(tasks);
 }
 async function refreshGitStatus(projectId) {
@@ -455,6 +495,7 @@ async function refreshGitStatus(projectId) {
         if (projectId === host.currentProject)
             gitStatus = classifyGitStatus(null);
     }
+    syncToolButtons();
     rebuildTreeRows(true);
 }
 const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
@@ -464,6 +505,7 @@ const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
     lastSharedStatusProject = parsed.project;
     lastSharedStatusAt = Date.now();
     gitStatus = classifyGitStatus(parsed.status);
+    syncToolButtons();
     rebuildTreeRows(true);
 });
 ctx.settings.onChange((values) => {

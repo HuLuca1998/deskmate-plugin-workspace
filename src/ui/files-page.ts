@@ -4,14 +4,14 @@ import { classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage, type Classi
 import { isMarkdownFile } from "../core/markdown.ts";
 import {
   ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir,
-  pauseFollowOnInteraction, readFollowEnabled, shouldAcceptOpen, toggleFollowState,
+  pauseFollowOnInteraction, pickGitDiffForPath, readFollowEnabled, shouldAcceptOpen, toggleFollowState,
   type FollowState,
 } from "../core/open-follow.ts";
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { FileTreeStore, type FlatTreeRow, type GitIgnoreRule, parseGitIgnore } from "../core/tree.ts";
 import { connect, isNotFoundError, isNotGrantedError, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { BreadcrumbController } from "./files-crumbs.ts";
-import { fetchPreviewState, FilesPreviewView, type MarkdownViewMode, type PreviewState } from "./files-preview.ts";
+import { FilesPreviewView, loadPreview, type FileViewTab, type LoadedPreview, type MarkdownViewMode } from "./files-preview.ts";
 import { FilesTreePane } from "./files-tree-pane.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { bindWidthBreakpoint, currentSelectionText, WorkspacePageHost } from "./page-runtime.ts";
@@ -28,7 +28,9 @@ let filterQuery = "";
 let treeOpenWide = true;
 let drawerOpen = false;
 let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
-let currentPreview: PreviewState | null = null;
+let currentLoaded: LoadedPreview | null = null;
+let currentFilePath: string | null = null;
+let fileViewTab: FileViewTab = "content";
 let mdMode: MarkdownViewMode = "rendered";
 let followState: FollowState = { enabled: true, paused: false };
 let flatRows: FlatTreeRow[] = [];
@@ -45,6 +47,15 @@ const stage = el("main", "files-stage");
 const overlayStage = el("div", "overlay-stage");
 overlayStage.hidden = true;
 const topbarSep = el("span", "topbar-sep");
+
+// 同一文件顶栏「内容 / Git 改动」两段切换（设计稿 D）
+const fileViewSeg = el("div", "md-seg file-view-seg");
+fileViewSeg.setAttribute("role", "group");
+fileViewSeg.setAttribute("aria-label", "文件视图切换");
+fileViewSeg.hidden = true;
+const contentTabBtn = iconButton("file-code", "查看文件内容", () => setFileViewTab("content"), "md-seg-btn");
+const diffTabBtn = iconButton("git-diff", "查看此文件的 Git 改动", () => setFileViewTab("diff"), "md-seg-btn");
+fileViewSeg.append(contentTabBtn, diffTabBtn);
 
 const mdSeg = el("div", "md-seg");
 mdSeg.setAttribute("role", "group");
@@ -95,7 +106,10 @@ const host = new WorkspacePageHost({
   onProjectReset: () => crumbsCtrl.close(),
   loadProject: async (projectId, keepSelection, token) => {
     const prevExpanded = keepSelection ? [...treeStore.expanded] : [];
-    if (!keepSelection) { treeStore.reset(); currentPreview = null; filterQuery = ""; treePane.clearFilter(); }
+    if (!keepSelection) {
+      treeStore.reset(); currentLoaded = null; currentFilePath = null; fileViewTab = "content";
+      filterQuery = ""; treePane.clearFilter();
+    }
     try {
       const rootListing = await ctx.workspace.list(projectId, "");
       if (host.isStale(token, projectId)) return "other";
@@ -123,11 +137,11 @@ const host = new WorkspacePageHost({
     return "ready";
   },
   onDefaultAfterLoad: async (_projectId, keepSelection) => {
-    const prevFile = keepSelection ? currentPreview?.path ?? null : null;
+    const prevFile = keepSelection ? currentFilePath : null;
     if (prevFile) { await openFile(prevFile, { preserveScroll: true }); return; }
     const firstFile = pickInitialFile(flatRows);
     if (firstFile) await openFile(firstFile.path, { preserveScroll: false });
-    else { crumbsCtrl.render(""); renderCurrentPreview(false, false); }
+    else { crumbsCtrl.render(""); previewView.renderEmpty(); syncToolButtons(); }
   },
   onExecuteOpen: async (ev) => {
     if (ev.target.kind === "file") {
@@ -141,7 +155,7 @@ const host = new WorkspacePageHost({
     const selection = currentSelectionText();
     return {
       page: "files", project: host.currentProject, projectName: host.projCtrl.nameOf(host.currentProject),
-      ...(currentPreview?.path ? { path: currentPreview.path } : {}),
+      ...(currentFilePath ? { path: currentFilePath } : {}),
       ...(lines ? { lines } : {}), ...(selection ? { selection } : {}),
     };
   },
@@ -164,8 +178,7 @@ const crumbsCtrl = new BreadcrumbController({
     if (!host.currentProject) return;
     onUserInteract();
     for (const d of treeStore.expandAncestors(`${fullPath}/_`)) await fetchDir(host.currentProject, d);
-    treeStore.selectedPath = fullPath;
-    rebuildTreeRows(true);
+    treeStore.selectedPath = fullPath; rebuildTreeRows(true);
     const idx = flatRows.findIndex((r) => r.path === fullPath);
     if (idx >= 0) treePane.scrollToIndex(idx);
   },
@@ -196,17 +209,20 @@ const treePane = new FilesTreePane({
   onUserInteract,
 });
 
-topActions.append(mdSeg, followBtn, wrapBtn, refreshBtn, toggleTreeBtn);
+topActions.append(fileViewSeg, mdSeg, followBtn, wrapBtn, refreshBtn, toggleTreeBtn);
 topbar.append(host.projCtrl.wrapEl, topbarSep, crumbsCtrl.rootEl, topActions);
 stage.append(previewView.rootEl, treePane.resizerEl, treePane.scrimEl, treePane.paneEl);
 app.append(topbar, stage, overlayStage);
 document.body.replaceChildren(app);
 
-(globalThis as unknown as Record<string, unknown>).__WORKSPACE_METRICS__ = () => ({
-  treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
-  previewTotalLines: currentPreview?.lines?.length ?? 0, previewMountedLines: previewView.mountedLineCount(),
-  followMode: followVisualMode(followState),
-});
+(globalThis as unknown as Record<string, unknown>).__WORKSPACE_METRICS__ = () => {
+  const pm = previewView.getMetrics();
+  return {
+    treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
+    previewTotalLines: pm.totalLines, previewMountedLines: pm.mountedLines,
+    followMode: followVisualMode(followState),
+  };
+};
 
 const onKeyDown = (ev: KeyboardEvent) => {
   if (ev.key !== "Escape") return;
@@ -217,9 +233,16 @@ document.addEventListener("keydown", onKeyDown);
 const stopBreakpoint = bindWidthBreakpoint(app, ctx, NARROW_BREAKPOINT, (narrow) => {
   isNarrow = narrow;
   if (isNarrow) drawerOpen = false;
-  syncLayout();
-  crumbsCtrl.rerender();
+  syncLayout(); crumbsCtrl.rerender();
 });
+
+function setFileViewTab(next: FileViewTab): void {
+  if (fileViewTab === next || !currentFilePath) return;
+  fileViewTab = next;
+  syncToolButtons();
+  renderCurrentPreview(false, true);
+  host.pushViewNow();
+}
 
 function setMdMode(next: MarkdownViewMode): void {
   if (mdMode === next) return;
@@ -237,18 +260,31 @@ function syncFollowButton(): void {
   followBtn.replaceChildren(icon(vm === "paused" ? "follow-paused" : "follow"));
   const label = vm === "on" ? "正在跟随副手打开的文件（点击关闭）"
     : vm === "paused" ? "跟随已暂停（手动浏览中，点击恢复跟随）" : "跟随已关闭（点击开启自动跟随副手）";
-  followBtn.title = label;
-  followBtn.setAttribute("aria-label", label);
+  followBtn.title = label; followBtn.setAttribute("aria-label", label);
 }
 
 function syncToolButtons(): void {
-  const showMdSeg = host.mode === "ready" && currentPreview?.kind === "text" && Boolean(currentPreview.isMarkdown) && !currentPreview.plainFallback;
+  const ready = host.mode === "ready" && Boolean(currentFilePath);
+  const okLoaded = currentLoaded?.status === "ok" ? currentLoaded : null;
+  const isMd = okLoaded?.previewer.id === "markdown" && !(okLoaded.data as { plainFallback?: boolean }).plainFallback;
+  const isCodeLike = okLoaded?.previewer.id === "code" || okLoaded?.previewer.id === "markdown";
+  const hasDiff = Boolean(currentFilePath && pickGitDiffForPath(gitStatus, currentFilePath));
+
+  fileViewSeg.hidden = !ready;
+  contentTabBtn.classList.toggle("is-active", fileViewTab === "content");
+  contentTabBtn.setAttribute("aria-pressed", String(fileViewTab === "content"));
+  diffTabBtn.classList.toggle("is-active", fileViewTab === "diff");
+  diffTabBtn.classList.toggle("has-changes", hasDiff);
+  diffTabBtn.setAttribute("aria-pressed", String(fileViewTab === "diff"));
+
+  const showMdSeg = ready && fileViewTab === "content" && isMd;
   mdSeg.hidden = !showMdSeg;
   mdRenderBtn.classList.toggle("is-active", mdMode === "rendered");
   mdRenderBtn.setAttribute("aria-pressed", String(mdMode === "rendered"));
   mdSourceBtn.classList.toggle("is-active", mdMode === "source");
   mdSourceBtn.setAttribute("aria-pressed", String(mdMode === "source"));
-  wrapBtn.hidden = !(host.mode === "ready" && currentPreview?.kind === "text" && (!showMdSeg || mdMode === "source"));
+
+  wrapBtn.hidden = !(ready && fileViewTab === "content" && isCodeLike && (!showMdSeg || mdMode === "source"));
   wrapBtn.classList.toggle("is-on", settings.wordWrap);
   wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
   treePane.syncIgnoredButton(settings.showIgnored);
@@ -265,8 +301,12 @@ function syncLayout(): void {
 }
 
 function renderCurrentPreview(preserveScroll: boolean, animateSwap: boolean): void {
-  previewView.render(currentPreview, {
-    wordWrap: settings.wordWrap, mdMode, preserveScroll,
+  if (fileViewTab === "diff" && host.currentProject && currentFilePath) {
+    void previewView.renderGitDiff(ctx, host.currentProject, currentFilePath, gitStatus, previewAbort?.signal);
+    return;
+  }
+  previewView.renderContent(currentLoaded, {
+    mode: mdMode, wordWrap: settings.wordWrap, preserveScroll,
     savedScrollTop: preserveScroll ? previewView.getScrollTop() : 0, animateSwap,
   });
 }
@@ -286,27 +326,17 @@ function rebuildTreeRows(preserveScroll: boolean): void {
 
 async function fetchDir(projectId: string, dir: string): Promise<boolean> {
   const hadListing = treeStore.hasListing(dir);
-  if (!hadListing) {
-    treeStore.setLoading(dir, true);
-    rebuildTreeRows(true);
-  }
+  if (!hadListing) { treeStore.setLoading(dir, true); rebuildTreeRows(true); }
   try {
     const listing = await ctx.workspace.list(projectId, dir);
     if (projectId !== host.currentProject) return false;
-    treeStore.setListing(dir, listing);
-    rebuildTreeRows(true);
-    return true;
+    treeStore.setListing(dir, listing); rebuildTreeRows(true); return true;
   } catch (err) {
     if (!hadListing) treeStore.setLoading(dir, false);
     if (isNotGrantedError(err)) { host.showUnauthorized(projectId); return false; }
-    if (dir && isNotFoundError(err)) {
-      treeStore.expanded.delete(dir);
-      treeStore.listings.delete(dir);
-    } else if (!hadListing) {
-      treeStore.setDirError(dir, formatApiError(err, "目录读取失败"));
-    }
-    rebuildTreeRows(true);
-    return false;
+    if (dir && isNotFoundError(err)) { treeStore.expanded.delete(dir); treeStore.listings.delete(dir); }
+    else if (!hadListing) treeStore.setDirError(dir, formatApiError(err, "目录读取失败"));
+    rebuildTreeRows(true); return false;
   }
 }
 
@@ -332,6 +362,7 @@ async function revealAndOpenFile(rawPath: string, opts: { line?: number; source:
   }
   if (projectId !== host.currentProject || host.mode !== "ready") return;
   if (isMarkdownFile(relPath)) mdMode = opts.line ? "source" : "rendered";
+  fileViewTab = "content";
 
   const found = await openFile(relPath, {
     preserveScroll: false, ...(opts.line ? { line: opts.line } : {}), animateSwap: opts.source !== "follow",
@@ -339,8 +370,7 @@ async function revealAndOpenFile(rawPath: string, opts: { line?: number; source:
   if (projectId !== host.currentProject || host.mode !== "ready") return;
   if (!found) {
     const nearest = nearestExistingDir(relPath, existingDirs);
-    treeStore.selectedPath = nearest || null;
-    treePane.setSelectedPath(treeStore.selectedPath);
+    treeStore.selectedPath = nearest || null; treePane.setSelectedPath(treeStore.selectedPath);
     const idx = nearest ? flatRows.findIndex((r) => r.path === nearest) : -1;
     if (idx >= 0) treePane.scrollToIndex(idx);
     return;
@@ -350,6 +380,7 @@ async function revealAndOpenFile(rawPath: string, opts: { line?: number; source:
   if (opts.source === "follow") treePane.flashPath(relPath);
 }
 
+/** 通过预览器登记表打开文件（约 20 行主流程）。 */
 async function openFile(relPath: string, opts: { preserveScroll: boolean; line?: number; animateSwap?: boolean }): Promise<boolean> {
   const projectId = host.currentProject;
   if (!projectId) return false;
@@ -358,34 +389,31 @@ async function openFile(relPath: string, opts: { preserveScroll: boolean; line?:
   const ctrl = new AbortController();
   previewAbort = ctrl;
   const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
-  treeStore.selectedPath = relPath;
-  treePane.setSelectedPath(relPath);
+  treeStore.selectedPath = relPath; treePane.setSelectedPath(relPath);
 
-  const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll, ctrl.signal);
-  if (ctrl.signal.aborted || token !== previewToken || projectId !== host.currentProject || res.status === "aborted") return false;
-  if (res.status === "unauthorized") { host.showUnauthorized(projectId); return false; }
+  const loaded = await loadPreview({ ctx, projectId, path: relPath, bustImageCache: opts.preserveScroll, signal: ctrl.signal });
+  if (ctrl.signal.aborted || token !== previewToken || projectId !== host.currentProject || loaded.status === "aborted") return false;
+  if (loaded.status === "unauthorized") { host.showUnauthorized(projectId); return false; }
 
-  currentPreview = res.state ?? null;
-  if (currentPreview?.kind === "text" && currentPreview.isMarkdown && !opts.preserveScroll) {
-    mdMode = opts.line ? "source" : "rendered";
+  currentLoaded = loaded; currentFilePath = relPath;
+  if (!opts.preserveScroll) {
+    fileViewTab = "content";
+    if (isMarkdownFile(relPath)) mdMode = opts.line ? "source" : "rendered";
   }
   crumbsCtrl.render(relPath); syncToolButtons();
-  previewView.render(currentPreview, {
-    wordWrap: settings.wordWrap, mdMode, preserveScroll: opts.preserveScroll,
-    savedScrollTop, animateSwap: Boolean(opts.animateSwap),
-  });
-  if (res.status === "ok" && opts.line && currentPreview?.kind === "text") previewView.scrollToLine(opts.line);
+  renderCurrentPreview(opts.preserveScroll, Boolean(opts.animateSwap));
+  if (loaded.status === "ok" && opts.line && fileViewTab === "content") previewView.scrollToLine(opts.line);
   host.pushViewNow();
-  return res.status === "ok";
+  return loaded.status === "ok";
 }
 
 async function handleInvalidation(projectId: string, notice: WorkspaceInvalidation): Promise<void> {
   if (projectId !== host.currentProject || host.mode !== "ready") return;
-  const plan = treeStore.planInvalidation(notice, currentPreview?.path ?? null);
+  const plan = treeStore.planInvalidation(notice, currentFilePath);
   const tasks: Promise<unknown>[] = [];
   if (plan.reloadGit) tasks.push(refreshGitStatus(projectId));
   for (const dir of plan.reloadDirs) tasks.push(fetchDir(projectId, dir));
-  if (plan.reloadOpenFile && currentPreview?.path) tasks.push(openFile(currentPreview.path, { preserveScroll: true }));
+  if (plan.reloadOpenFile && currentFilePath) tasks.push(openFile(currentFilePath, { preserveScroll: true }));
   await Promise.all(tasks);
 }
 
@@ -400,16 +428,15 @@ async function refreshGitStatus(projectId: string): Promise<void> {
   } catch {
     if (projectId === host.currentProject) gitStatus = classifyGitStatus(null);
   }
-  rebuildTreeRows(true);
+  syncToolButtons(); rebuildTreeRows(true);
 }
 
 const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
   const parsed = parseGitStatusMessage(data);
   if (!parsed || parsed.project !== host.currentProject) return;
-  lastSharedStatusProject = parsed.project;
-  lastSharedStatusAt = Date.now();
+  lastSharedStatusProject = parsed.project; lastSharedStatusAt = Date.now();
   gitStatus = classifyGitStatus(parsed.status);
-  rebuildTreeRows(true);
+  syncToolButtons(); rebuildTreeRows(true);
 });
 
 ctx.settings.onChange((values) => {
@@ -419,8 +446,7 @@ ctx.settings.onChange((values) => {
   if (prevWrap !== settings.wordWrap) renderCurrentPreview(true, false);
 });
 ctx.onDispose?.(() => {
-  previewAbort?.abort();
-  offGitStatus();
+  previewAbort?.abort(); offGitStatus();
   host.dispose(); document.removeEventListener("keydown", onKeyDown);
   crumbsCtrl.dispose(); treePane.dispose(); previewView.dispose(); stopBreakpoint();
 });

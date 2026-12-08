@@ -85,6 +85,53 @@ export function buildImageContentUrl(baseUrl: string, cacheBustTs?: number): str
   return `${baseUrl}${sep}t=${cacheBustTs}`;
 }
 
+export const CSV_MAX_ROWS = 1000;
+
+export interface ParsedCsv {
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+/** 轻量 RFC-4180 CSV/TSV 解析（按需只保留前 maxRows 条数据行）。 */
+export function parseCsv(text: string, delimiter = ",", maxRows = CSV_MAX_ROWS): ParsedCsv {
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  let total = 0;
+  const pushRow = () => {
+    row.push(cell);
+    cell = "";
+    if (row.length === 1 && row[0] === "" && records.length > 0) { row = []; return; }
+    total++;
+    if (records.length <= maxRows) records.push(row);
+    row = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] ?? "";
+    if (inQuotes) {
+      if (ch === "\"" && text[i + 1] === "\"") { cell += "\""; i++; }
+      else if (ch === "\"") inQuotes = false;
+      else cell += ch;
+    } else if (ch === "\"" && cell === "") {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell); cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      pushRow();
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell !== "" || row.length > 0) pushRow();
+  const headers = records[0] ?? [];
+  const dataTotal = Math.max(0, total - 1);
+  return { headers, rows: records.slice(1, maxRows + 1), totalRows: dataTotal, truncated: dataTotal > maxRows };
+}
+
 /** 统一文本换行符并预扫描跨行块注释状态与行号位数；超 2 MiB 或 5 万行退回虚拟纯文本。 */
 export function prepareTextPreview(
   relPath: string,
