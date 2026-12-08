@@ -37,6 +37,7 @@ export class FilesTreePane {
   private selectedPath: string | null = null;
   private flashedPath: string | null = null;
   private flashTimer: ReturnType<typeof setTimeout> | null = null;
+  private filterTimer: ReturnType<typeof setTimeout> | null = null;
   private treeWidth = TREE_DEFAULT_WIDTH;
   private canResize = true;
   private progScrollUntil = 0;
@@ -64,7 +65,11 @@ export class FilesTreePane {
     this.filterInput.placeholder = "筛选已展开文件…";
     this.filterInput.setAttribute("aria-label", "筛选已展开的文件与目录");
     this.filterInput.addEventListener("input", () => {
-      callbacks.onFilterChange(this.filterInput.value);
+      if (this.filterTimer !== null) clearTimeout(this.filterTimer);
+      this.filterTimer = setTimeout(() => {
+        this.filterTimer = null;
+        callbacks.onFilterChange(this.filterInput.value);
+      }, 100);
     });
     filterBox.appendChild(this.filterInput);
 
@@ -98,6 +103,11 @@ export class FilesTreePane {
       rowHeight: TREE_ROW_HEIGHT,
       overscan: 4,
       renderRow: (row) => this.renderRow(row),
+      onClick: (row) => {
+        if (row.kind === "notice") return;
+        if (row.kind === "dir") this.callbacks.onToggleDir(row.path);
+        else this.callbacks.onSelectFile(row.path);
+      },
     });
 
     this.bindResizeDrag();
@@ -121,6 +131,18 @@ export class FilesTreePane {
     this.vlist.scrollToIndex(index);
   }
 
+  /** 仅原地切换选中行的 class 与 aria-selected，不重新扁平化也不重建节点。 */
+  setSelectedPath(selectedPath: string | null): void {
+    if (this.selectedPath === selectedPath) return;
+    this.selectedPath = selectedPath;
+    this.vlist.patchMounted((node, row) => {
+      if (row.kind === "notice") return;
+      const sel = row.path === selectedPath;
+      node.classList.toggle("is-selected", sel);
+      node.setAttribute("aria-selected", String(sel));
+    });
+  }
+
   /** 被「跟随」切过去的文件在文件树里柔闪一次（减少动态效果时退为静态强调点）。 */
   flashPath(relPath: string): void {
     if (this.flashTimer !== null) {
@@ -128,15 +150,15 @@ export class FilesTreePane {
       this.flashTimer = null;
     }
     this.flashedPath = relPath;
-    this.vlist.refresh();
+    this.vlist.patchMounted((node, row) => {
+      node.classList.toggle("is-follow-flash", row.path === relPath);
+    });
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (!reduced) {
       this.flashTimer = setTimeout(() => {
         this.flashTimer = null;
         this.flashedPath = null;
-        this.listEl.querySelectorAll(".tree-row.is-follow-flash").forEach((n) => {
-          n.classList.remove("is-follow-flash");
-        });
+        this.vlist.patchMounted((node) => node.classList.remove("is-follow-flash"));
       }, 620);
     }
   }
@@ -146,6 +168,7 @@ export class FilesTreePane {
   }
 
   clearFilter(): void {
+    if (this.filterTimer !== null) { clearTimeout(this.filterTimer); this.filterTimer = null; }
     this.filterInput.value = "";
   }
 
@@ -170,6 +193,7 @@ export class FilesTreePane {
 
   dispose(): void {
     if (this.flashTimer !== null) clearTimeout(this.flashTimer);
+    if (this.filterTimer !== null) clearTimeout(this.filterTimer);
     this.vlist.dispose();
   }
 
@@ -239,11 +263,6 @@ export class FilesTreePane {
       dot.title = "此目录内有未提交改动";
       btn.appendChild(dot);
     }
-
-    btn.addEventListener("click", () => {
-      if (row.kind === "dir") this.callbacks.onToggleDir(row.path);
-      else this.callbacks.onSelectFile(row.path);
-    });
 
     return btn;
   }

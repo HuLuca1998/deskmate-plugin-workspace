@@ -264,7 +264,8 @@ export class FilesPreviewView {
     this.footerEl.hidden = false;
     this.footerEl.replaceChildren(el("span", "mono", `${badge} · ${lines.length.toLocaleString()} 行`), el("span", "mono", `${formatBytes(preview.size ?? 0)} · 只读`));
 
-    if (wordWrap) {
+    const effectiveWrap = wordWrap && !preview.plainFallback;
+    if (effectiveWrap) {
       this.disposeScroll();
       const box = el("div", animateSwap ? "code-scroll is-wrapped is-swap" : "code-scroll is-wrapped");
       const cap = Math.min(lines.length, WORD_WRAP_LINE_CAP);

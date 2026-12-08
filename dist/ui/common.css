@@ -392,6 +392,19 @@ body.is-resizing {
   background-clip: content-box;
 }
 
+/* 首屏静态骨架（连上宿主前避免白屏，仅动 opacity） */
+.skel-pill, .skel-dot, .skel-line {
+  display: inline-block;
+  border-radius: var(--r-sm);
+  background: var(--secondary);
+  animation: dot-pulse calc(var(--m-flash) * 2.4) var(--m-ease) infinite;
+}
+.skel-pill { height: 18px; }
+.skel-dot { width: 20px; height: 20px; }
+.skel-body { flex: 1; padding: 18px 20px; display: flex; }
+.skel-main { flex: 1; display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
+.skel-line { height: 12px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition: none !important;

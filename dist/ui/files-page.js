@@ -1,32 +1,39 @@
 import { pickInitialFile } from "../core/files-state.js";
 import { normalizeRelPath } from "../core/format.js";
-import { classifyGitStatus } from "../core/git-status.js";
+import { classifyGitStatus,                          } from "../core/git-status.js";
 import { isMarkdownFile } from "../core/markdown.js";
-import { ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir, pauseFollowOnInteraction, readFollowEnabled, shouldAcceptOpen, toggleFollowState, } from "../core/open-follow.js";
-import { readSettings } from "../core/settings.js";
-import { FileTreeStore, parseGitIgnore } from "../core/tree.js";
-import { connect, isNotGrantedError } from "../sdk/deskmate.js";
+import {
+  ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir,
+  pauseFollowOnInteraction, readFollowEnabled, shouldAcceptOpen, toggleFollowState,
+                   
+} from "../core/open-follow.js";
+import { readSettings,                        } from "../core/settings.js";
+import { FileTreeStore,                                       parseGitIgnore } from "../core/tree.js";
+import { connect, isNotGrantedError,                                                                } from "../sdk/deskmate.js";
 import { BreadcrumbController } from "./files-crumbs.js";
-import { fetchPreviewState, FilesPreviewView } from "./files-preview.js";
+import { fetchPreviewState, FilesPreviewView,                                          } from "./files-preview.js";
 import { FilesTreePane } from "./files-tree-pane.js";
 import { el, icon, iconButton } from "./icons.js";
 import { bindWidthBreakpoint, currentSelectionText, WorkspacePageHost } from "./page-runtime.js";
 import { buildStateView } from "./project-bar.js";
+
 /** 对话旁工作台默认 42%（约 494px），预览保底 420px + 220px 文件树 = 640px 断点（design.md A）。 */
 const NARROW_BREAKPOINT = 640;
-const ctx = await connect();
-let settings = readSettings(ctx.settings.get());
-let gitStatus = classifyGitStatus(null);
-let ignoreRules = [];
+const ctx                = await connect();
+
+let settings                    = readSettings(ctx.settings.get());
+let gitStatus                      = classifyGitStatus(null);
+let ignoreRules                  = [];
 let filterQuery = "";
 let treeOpenWide = true;
 let drawerOpen = false;
 let isNarrow = window.innerWidth < NARROW_BREAKPOINT;
-let currentPreview = null;
-let mdMode = "rendered";
-let followState = { enabled: true, paused: false };
-let flatRows = [];
+let currentPreview                      = null;
+let mdMode                   = "rendered";
+let followState              = { enabled: true, paused: false };
+let flatRows                = [];
 let previewToken = 0;
+
 const treeStore = new FileTreeStore();
 const app = el("div", "app-shell");
 const topbar = el("header", "topbar");
@@ -35,6 +42,7 @@ const stage = el("main", "files-stage");
 const overlayStage = el("div", "overlay-stage");
 overlayStage.hidden = true;
 const topbarSep = el("span", "topbar-sep");
+
 const mdSeg = el("div", "md-seg");
 mdSeg.setAttribute("role", "group");
 mdSeg.setAttribute("aria-label", "Markdown 视图模式");
@@ -42,417 +50,352 @@ mdSeg.hidden = true;
 const mdRenderBtn = iconButton("book-open", "Markdown 渲染预览", () => setMdMode("rendered"), "md-seg-btn");
 const mdSourceBtn = iconButton("code", "查看 Markdown 源码", () => setMdMode("source"), "md-seg-btn");
 mdSeg.append(mdRenderBtn, mdSourceBtn);
+
 const followBtn = iconButton("follow", "跟随副手打开的文件", () => {
-    const { next, persistEnabled } = toggleFollowState(followState);
-    followState = next;
-    if (persistEnabled !== null)
-        void ctx.data.write(FOLLOW_ENABLED_KEY, persistEnabled).catch(() => { });
-    syncFollowButton();
+  const { next, persistEnabled } = toggleFollowState(followState);
+  followState = next;
+  if (persistEnabled !== null) void ctx.data.write(FOLLOW_ENABLED_KEY, persistEnabled).catch(() => {});
+  syncFollowButton();
 });
 const wrapBtn = iconButton("wrap", "切换代码自动换行", () => {
-    settings = { ...settings, wordWrap: !settings.wordWrap };
-    void ctx.settings.set?.("wordWrap", settings.wordWrap).catch(() => { });
-    syncToolButtons();
-    renderCurrentPreview(true, false);
+  settings = { ...settings, wordWrap: !settings.wordWrap };
+  void ctx.settings.set?.("wordWrap", settings.wordWrap).catch(() => {});
+  syncToolButtons();
+  renderCurrentPreview(true, false);
 });
-const refreshBtn = iconButton("refresh", "刷新当前项目与文件", () => { if (host.currentProject)
-    void host.reloadProject(true); });
+const refreshBtn = iconButton("refresh", "刷新当前项目与文件", () => { if (host.currentProject) void host.reloadProject(true); });
 const toggleTreeBtn = iconButton("sidebar-right", "展开或收起右侧文件树", () => {
-    if (isNarrow)
-        drawerOpen = !drawerOpen;
-    else
-        treeOpenWide = !treeOpenWide;
-    syncLayout();
+  if (isNarrow) drawerOpen = !drawerOpen;
+  else treeOpenWide = !treeOpenWide;
+  syncLayout();
 });
+
 const onUserInteract = () => {
-    const next = pauseFollowOnInteraction(followState);
-    if (next !== followState) {
-        followState = next;
-        syncFollowButton();
-    }
+  const next = pauseFollowOnInteraction(followState);
+  if (next !== followState) { followState = next; syncFollowButton(); }
 };
+
 const host = new WorkspacePageHost({
-    ctx, overlayEl: overlayStage, emptyIcon: "folder",
-    emptyDesc: "在 Deskmate 中添加或打开一个项目后，即可在这里浏览文件树与预览文档。",
-    loadingTitle: "正在读取项目目录…",
-    acceptsTarget: (t) => t.kind === "file",
-    canAcceptEvent: (ev) => shouldAcceptOpen(ev, followState),
-    pendingHint: (ev) => (ev.target.kind === "file" ? ev.target.path : undefined),
-    onModeChange: (nextMode) => {
-        const ready = nextMode === "ready";
-        stage.hidden = !ready;
-        overlayStage.hidden = ready;
-        topbarSep.hidden = !ready;
-        crumbsCtrl.rootEl.hidden = !ready;
-        followBtn.disabled = !ready;
-        toggleTreeBtn.disabled = !ready;
-        syncToolButtons();
-    },
-    onProjectReset: () => crumbsCtrl.close(),
-    loadProject: async (projectId, keepSelection, token) => {
-        const prevExpanded = keepSelection ? [...treeStore.expanded] : [];
-        if (!keepSelection) {
-            treeStore.reset();
-            currentPreview = null;
-            filterQuery = "";
-            treePane.clearFilter();
-        }
-        try {
-            const rootListing = await ctx.workspace.list(projectId, "");
-            if (host.isStale(token, projectId))
-                return "other";
-            treeStore.setListing("", rootListing);
-        }
-        catch (err) {
-            if (host.isStale(token, projectId))
-                return "other";
-            if (isNotGrantedError(err))
-                return "unauthorized";
-            host.setMode("empty-projects");
-            overlayStage.replaceChildren(buildStateView({
-                iconName: "alert", tone: "danger", title: "读取项目失败",
-                desc: err instanceof Error ? err.message : "请确认项目目录存在且可读。",
-            }));
-            return "other";
-        }
-        const [gitignoreRes] = await Promise.all([
-            ctx.workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
-            refreshGitStatus(projectId),
-            ...prevExpanded.map((dir) => fetchDir(projectId, dir)),
-        ]);
-        if (host.isStale(token, projectId))
-            return "other";
-        ignoreRules = gitignoreRes && !gitignoreRes.binary ? parseGitIgnore(gitignoreRes.text) : [];
-        rebuildTreeRows(keepSelection);
-        return "ready";
-    },
-    onDefaultAfterLoad: async (_projectId, keepSelection) => {
-        const prevFile = keepSelection ? currentPreview?.path ?? null : null;
-        if (prevFile) {
-            await openFile(prevFile, { preserveScroll: true });
-            return;
-        }
-        const firstFile = pickInitialFile(flatRows);
-        if (firstFile)
-            await openFile(firstFile.path, { preserveScroll: false });
-        else {
-            crumbsCtrl.render("");
-            renderCurrentPreview(false, false);
-        }
-    },
-    onExecuteOpen: async (ev) => {
-        if (ev.target.kind === "file") {
-            await revealAndOpenFile(ev.target.path, { ...(ev.target.line ? { line: ev.target.line } : {}), source: ev.source });
-        }
-    },
-    onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
-    onVisibleRefresh: (projectId) => void handleInvalidation(projectId, {
-        project: projectId, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
-        dirsOnly: false, git: { worktree: true, shared: true }, resyncRequired: true,
-    }),
-    readView: () => {
-        if (host.mode !== "ready" || !host.currentProject)
-            return null;
-        const lines = previewView.getVisibleLines();
-        const selection = currentSelectionText();
-        return {
-            page: "files", project: host.currentProject, projectName: host.projCtrl.nameOf(host.currentProject),
-            ...(currentPreview?.path ? { path: currentPreview.path } : {}),
-            ...(lines ? { lines } : {}), ...(selection ? { selection } : {}),
-        };
-    },
+  ctx, overlayEl: overlayStage, emptyIcon: "folder",
+  emptyDesc: "在 Deskmate 中添加或打开一个项目后，即可在这里浏览文件树与预览文档。",
+  loadingTitle: "正在读取项目目录…",
+  acceptsTarget: (t) => t.kind === "file",
+  canAcceptEvent: (ev) => shouldAcceptOpen(ev, followState),
+  pendingHint: (ev) => (ev.target.kind === "file" ? ev.target.path : undefined),
+  onModeChange: (nextMode) => {
+    const ready = nextMode === "ready";
+    stage.hidden = !ready; overlayStage.hidden = ready;
+    topbarSep.hidden = !ready; crumbsCtrl.rootEl.hidden = !ready;
+    followBtn.disabled = !ready; toggleTreeBtn.disabled = !ready;
+    syncToolButtons();
+  },
+  onProjectReset: () => crumbsCtrl.close(),
+  loadProject: async (projectId, keepSelection, token) => {
+    const prevExpanded = keepSelection ? [...treeStore.expanded] : [];
+    if (!keepSelection) { treeStore.reset(); currentPreview = null; filterQuery = ""; treePane.clearFilter(); }
+    try {
+      const rootListing = await ctx.workspace.list(projectId, "");
+      if (host.isStale(token, projectId)) return "other";
+      treeStore.setListing("", rootListing);
+    } catch (err) {
+      if (host.isStale(token, projectId)) return "other";
+      if (isNotGrantedError(err)) return "unauthorized";
+      host.setMode("empty-projects");
+      overlayStage.replaceChildren(buildStateView({
+        iconName: "alert", tone: "danger", title: "读取项目失败",
+        desc: err instanceof Error ? err.message : "请确认项目目录存在且可读。",
+      }));
+      return "other";
+    }
+    const [gitignoreRes] = await Promise.all([
+      ctx.workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
+      refreshGitStatus(projectId),
+      ...prevExpanded.map((dir) => fetchDir(projectId, dir)),
+    ]);
+    if (host.isStale(token, projectId)) return "other";
+    ignoreRules = gitignoreRes && !gitignoreRes.binary ? parseGitIgnore(gitignoreRes.text) : [];
+    treeStore.setIgnoreRules(ignoreRules);
+    rebuildTreeRows(keepSelection);
+    return "ready";
+  },
+  onDefaultAfterLoad: async (_projectId, keepSelection) => {
+    const prevFile = keepSelection ? currentPreview?.path ?? null : null;
+    if (prevFile) { await openFile(prevFile, { preserveScroll: true }); return; }
+    const firstFile = pickInitialFile(flatRows);
+    if (firstFile) await openFile(firstFile.path, { preserveScroll: false });
+    else { crumbsCtrl.render(""); renderCurrentPreview(false, false); }
+  },
+  onExecuteOpen: async (ev) => {
+    if (ev.target.kind === "file") {
+      await revealAndOpenFile(ev.target.path, { ...(ev.target.line ? { line: ev.target.line } : {}), source: ev.source });
+    }
+  },
+  onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
+  onVisibleRefresh: (projectId) => void handleInvalidation(projectId, {
+    project: projectId, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
+    dirsOnly: false, git: { worktree: true, shared: true }, resyncRequired: true,
+  }),
+  readView: () => {
+    if (host.mode !== "ready" || !host.currentProject) return null;
+    const lines = previewView.getVisibleLines();
+    const selection = currentSelectionText();
+    return {
+      page: "files", project: host.currentProject, projectName: host.projCtrl.nameOf(host.currentProject),
+      ...(currentPreview?.path ? { path: currentPreview.path } : {}),
+      ...(lines ? { lines } : {}), ...(selection ? { selection } : {}),
+    };
+  },
 });
+
 const crumbsCtrl = new BreadcrumbController({
-    getListing: async (dir) => {
-        const pid = host.currentProject;
-        if (!pid)
-            return undefined;
-        const cached = treeStore.listings.get(dir);
-        if (cached)
-            return cached;
-        try {
-            const listing = await ctx.workspace.list(pid, dir);
-            if (pid !== host.currentProject)
-                return undefined;
-            treeStore.setListing(dir, listing);
-            return listing;
-        }
-        catch {
-            return undefined;
-        }
-    },
-    onSelectDir: async (fullPath) => {
-        if (!host.currentProject)
-            return;
-        onUserInteract();
-        for (const d of treeStore.expandAncestors(`${fullPath}/_`))
-            await fetchDir(host.currentProject, d);
-        treeStore.selectedPath = fullPath;
-        rebuildTreeRows(true);
-        const idx = flatRows.findIndex((r) => r.path === fullPath);
-        if (idx >= 0)
-            treePane.scrollToIndex(idx);
-    },
-    onSelectFile: async (fullPath) => { onUserInteract(); await revealAndOpenFile(fullPath, { source: "user" }); },
+  getListing: async (dir) => {
+    const pid = host.currentProject;
+    if (!pid) return undefined;
+    const cached = treeStore.listings.get(dir);
+    if (cached) return cached;
+    try {
+      const listing = await ctx.workspace.list(pid, dir);
+      if (pid !== host.currentProject) return undefined;
+      treeStore.setListing(dir, listing);
+      return listing;
+    } catch { return undefined; }
+  },
+  onSelectDir: async (fullPath) => {
+    if (!host.currentProject) return;
+    onUserInteract();
+    for (const d of treeStore.expandAncestors(`${fullPath}/_`)) await fetchDir(host.currentProject, d);
+    treeStore.selectedPath = fullPath;
+    rebuildTreeRows(true);
+    const idx = flatRows.findIndex((r) => r.path === fullPath);
+    if (idx >= 0) treePane.scrollToIndex(idx);
+  },
+  onSelectFile: async (fullPath) => { onUserInteract(); await revealAndOpenFile(fullPath, { source: "user" }); },
 });
+
 const previewView = new FilesPreviewView({
-    resolveImageUrl: (relPath) => (host.currentProject ? ctx.workspace.contentUrl(host.currentProject, relPath) : ""),
-    onOpenInternalFile: (relPath, line) => { onUserInteract(); void revealAndOpenFile(relPath, { ...(line ? { line } : {}), source: "user" }); },
-    onScrollSettle: () => host.scheduleView(150),
-    onUserInteract,
+  resolveImageUrl: (relPath) => (host.currentProject ? ctx.workspace.contentUrl(host.currentProject, relPath) : ""),
+  onOpenInternalFile: (relPath, line) => { onUserInteract(); void revealAndOpenFile(relPath, { ...(line ? { line } : {}), source: "user" }); },
+  onScrollSettle: () => host.scheduleView(150),
+  onUserInteract,
 });
+
 const treePane = new FilesTreePane({
-    onFilterChange: (q) => { filterQuery = q; rebuildTreeRows(false); },
-    onToggleIgnored: () => {
-        settings = { ...settings, showIgnored: !settings.showIgnored };
-        void ctx.settings.set?.("showIgnored", settings.showIgnored).catch(() => { });
-        syncToolButtons();
-        rebuildTreeRows(true);
-    },
-    onCollapseAll: () => { treeStore.collapseAll(); rebuildTreeRows(false); },
-    onDismissDrawer: () => { drawerOpen = false; syncLayout(); },
-    onToggleDir: (dirPath) => void toggleDirectory(dirPath),
-    onSelectFile: (filePath) => {
-        void openFile(filePath, { preserveScroll: false, animateSwap: true });
-        if (isNarrow) {
-            drawerOpen = false;
-            syncLayout();
-        }
-    },
-    onUserInteract,
+  onFilterChange: (q) => { filterQuery = q; rebuildTreeRows(false); },
+  onToggleIgnored: () => {
+    settings = { ...settings, showIgnored: !settings.showIgnored };
+    void ctx.settings.set?.("showIgnored", settings.showIgnored).catch(() => {});
+    syncToolButtons(); rebuildTreeRows(true);
+  },
+  onCollapseAll: () => { treeStore.collapseAll(); rebuildTreeRows(false); },
+  onDismissDrawer: () => { drawerOpen = false; syncLayout(); },
+  onToggleDir: (dirPath) => void toggleDirectory(dirPath),
+  onSelectFile: (filePath) => {
+    void openFile(filePath, { preserveScroll: false, animateSwap: true });
+    if (isNarrow) { drawerOpen = false; syncLayout(); }
+  },
+  onUserInteract,
 });
+
 topActions.append(mdSeg, followBtn, wrapBtn, refreshBtn, toggleTreeBtn);
 topbar.append(host.projCtrl.wrapEl, topbarSep, crumbsCtrl.rootEl, topActions);
 stage.append(previewView.rootEl, treePane.resizerEl, treePane.scrimEl, treePane.paneEl);
 app.append(topbar, stage, overlayStage);
 document.body.replaceChildren(app);
-globalThis.__WORKSPACE_METRICS__ = () => ({
-    treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
-    previewTotalLines: currentPreview?.lines?.length ?? 0, previewMountedLines: previewView.mountedLineCount(),
-    followMode: followVisualMode(followState),
+
+(globalThis                                      ).__WORKSPACE_METRICS__ = () => ({
+  treeTotalRows: flatRows.length, treeMountedRows: treePane.mountedRowCount(),
+  previewTotalLines: currentPreview?.lines?.length ?? 0, previewMountedLines: previewView.mountedLineCount(),
+  followMode: followVisualMode(followState),
 });
-const onKeyDown = (ev) => {
-    if (ev.key !== "Escape")
-        return;
-    if (crumbsCtrl.isOpen)
-        crumbsCtrl.close();
-    else if (isNarrow && drawerOpen) {
-        drawerOpen = false;
-        syncLayout();
-    }
+
+const onKeyDown = (ev               ) => {
+  if (ev.key !== "Escape") return;
+  if (crumbsCtrl.isOpen) crumbsCtrl.close();
+  else if (isNarrow && drawerOpen) { drawerOpen = false; syncLayout(); }
 };
 document.addEventListener("keydown", onKeyDown);
 const stopBreakpoint = bindWidthBreakpoint(app, ctx, NARROW_BREAKPOINT, (narrow) => {
-    isNarrow = narrow;
-    if (isNarrow)
-        drawerOpen = false;
-    syncLayout();
-    crumbsCtrl.rerender();
+  isNarrow = narrow;
+  if (isNarrow) drawerOpen = false;
+  syncLayout();
+  crumbsCtrl.rerender();
 });
-function setMdMode(next) {
-    if (mdMode === next)
-        return;
-    mdMode = next;
-    syncToolButtons();
-    renderCurrentPreview(false, true);
-    host.pushViewNow();
+
+function setMdMode(next                  )       {
+  if (mdMode === next) return;
+  mdMode = next;
+  syncToolButtons();
+  renderCurrentPreview(false, true);
+  host.pushViewNow();
 }
-function syncFollowButton() {
-    const vm = followVisualMode(followState);
-    followBtn.classList.toggle("is-on", vm === "on");
-    followBtn.classList.toggle("is-paused", vm === "paused");
-    followBtn.setAttribute("aria-pressed", vm === "on" ? "true" : vm === "paused" ? "mixed" : "false");
-    followBtn.replaceChildren(icon(vm === "paused" ? "follow-paused" : "follow"));
-    const label = vm === "on" ? "正在跟随副手打开的文件（点击关闭）"
-        : vm === "paused" ? "跟随已暂停（手动浏览中，点击恢复跟随）" : "跟随已关闭（点击开启自动跟随副手）";
-    followBtn.title = label;
-    followBtn.setAttribute("aria-label", label);
+
+function syncFollowButton()       {
+  const vm = followVisualMode(followState);
+  followBtn.classList.toggle("is-on", vm === "on");
+  followBtn.classList.toggle("is-paused", vm === "paused");
+  followBtn.setAttribute("aria-pressed", vm === "on" ? "true" : vm === "paused" ? "mixed" : "false");
+  followBtn.replaceChildren(icon(vm === "paused" ? "follow-paused" : "follow"));
+  const label = vm === "on" ? "正在跟随副手打开的文件（点击关闭）"
+    : vm === "paused" ? "跟随已暂停（手动浏览中，点击恢复跟随）" : "跟随已关闭（点击开启自动跟随副手）";
+  followBtn.title = label;
+  followBtn.setAttribute("aria-label", label);
 }
-function syncToolButtons() {
-    const showMdSeg = host.mode === "ready" && currentPreview?.kind === "text" && Boolean(currentPreview.isMarkdown) && !currentPreview.plainFallback;
-    mdSeg.hidden = !showMdSeg;
-    mdRenderBtn.classList.toggle("is-active", mdMode === "rendered");
-    mdRenderBtn.setAttribute("aria-pressed", String(mdMode === "rendered"));
-    mdSourceBtn.classList.toggle("is-active", mdMode === "source");
-    mdSourceBtn.setAttribute("aria-pressed", String(mdMode === "source"));
-    wrapBtn.hidden = !(host.mode === "ready" && currentPreview?.kind === "text" && (!showMdSeg || mdMode === "source"));
-    wrapBtn.classList.toggle("is-on", settings.wordWrap);
-    wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
-    treePane.syncIgnoredButton(settings.showIgnored);
+
+function syncToolButtons()       {
+  const showMdSeg = host.mode === "ready" && currentPreview?.kind === "text" && Boolean(currentPreview.isMarkdown) && !currentPreview.plainFallback;
+  mdSeg.hidden = !showMdSeg;
+  mdRenderBtn.classList.toggle("is-active", mdMode === "rendered");
+  mdRenderBtn.setAttribute("aria-pressed", String(mdMode === "rendered"));
+  mdSourceBtn.classList.toggle("is-active", mdMode === "source");
+  mdSourceBtn.setAttribute("aria-pressed", String(mdMode === "source"));
+  wrapBtn.hidden = !(host.mode === "ready" && currentPreview?.kind === "text" && (!showMdSeg || mdMode === "source"));
+  wrapBtn.classList.toggle("is-on", settings.wordWrap);
+  wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
+  treePane.syncIgnoredButton(settings.showIgnored);
 }
-function syncLayout() {
-    app.classList.toggle("is-narrow", isNarrow);
-    const shown = isNarrow ? drawerOpen : treeOpenWide;
-    treePane.syncLayout(isNarrow, treeOpenWide, drawerOpen);
-    toggleTreeBtn.classList.toggle("is-on", shown);
-    toggleTreeBtn.setAttribute("aria-pressed", String(shown));
-    toggleTreeBtn.title = shown ? "收起文件树" : "展开文件树";
-    toggleTreeBtn.setAttribute("aria-label", toggleTreeBtn.title);
+
+function syncLayout()       {
+  app.classList.toggle("is-narrow", isNarrow);
+  const shown = isNarrow ? drawerOpen : treeOpenWide;
+  treePane.syncLayout(isNarrow, treeOpenWide, drawerOpen);
+  toggleTreeBtn.classList.toggle("is-on", shown);
+  toggleTreeBtn.setAttribute("aria-pressed", String(shown));
+  toggleTreeBtn.title = shown ? "收起文件树" : "展开文件树";
+  toggleTreeBtn.setAttribute("aria-label", toggleTreeBtn.title);
 }
-function renderCurrentPreview(preserveScroll, animateSwap) {
-    previewView.render(currentPreview, {
-        wordWrap: settings.wordWrap, mdMode, preserveScroll,
-        savedScrollTop: preserveScroll ? previewView.getScrollTop() : 0, animateSwap,
-    });
+
+function renderCurrentPreview(preserveScroll         , animateSwap         )       {
+  previewView.render(currentPreview, {
+    wordWrap: settings.wordWrap, mdMode, preserveScroll,
+    savedScrollTop: preserveScroll ? previewView.getScrollTop() : 0, animateSwap,
+  });
 }
-function rebuildTreeRows(preserveScroll) {
-    flatRows = treeStore.flatten({
-        fileDecorations: gitStatus.fileDecorations, dirtyDirs: gitStatus.dirtyDirs,
-        ignoredPaths: gitStatus.ignoredPaths, ignoreRules,
-        showIgnored: settings.showIgnored, showHidden: settings.showHidden, filter: filterQuery,
-    });
-    treePane.renderRows(flatRows, treeStore.selectedPath, gitStatus.totalChanges, preserveScroll);
+
+function flattenOpts() {
+  return {
+    fileDecorations: gitStatus.fileDecorations, dirtyDirs: gitStatus.dirtyDirs,
+    ignoredPaths: gitStatus.ignoredPaths, ignoreRules,
+    showIgnored: settings.showIgnored, showHidden: settings.showHidden, filter: filterQuery,
+  };
 }
-async function fetchDir(projectId, dir) {
-    treeStore.setLoading(dir, true);
-    rebuildTreeRows(true);
-    try {
-        const listing = await ctx.workspace.list(projectId, dir);
-        if (projectId !== host.currentProject)
-            return false;
-        treeStore.setListing(dir, listing);
-        rebuildTreeRows(true);
-        return true;
-    }
-    catch (err) {
-        treeStore.setLoading(dir, false);
-        if (isNotGrantedError(err)) {
-            host.showUnauthorized(projectId);
-            return false;
-        }
-        rebuildTreeRows(true);
-        return false;
-    }
+
+function rebuildTreeRows(preserveScroll         )       {
+  flatRows = treeStore.flatten(flattenOpts());
+  treePane.renderRows(flatRows, treeStore.selectedPath, gitStatus.totalChanges, preserveScroll);
 }
-async function toggleDirectory(dir) {
-    if (!host.currentProject)
-        return;
-    const { needsLoad } = treeStore.toggleDir(dir);
-    rebuildTreeRows(true);
-    if (needsLoad)
-        await fetchDir(host.currentProject, dir);
+
+async function fetchDir(projectId        , dir        )                   {
+  treeStore.setLoading(dir, true); rebuildTreeRows(true);
+  try {
+    const listing = await ctx.workspace.list(projectId, dir);
+    if (projectId !== host.currentProject) return false;
+    treeStore.setListing(dir, listing); rebuildTreeRows(true); return true;
+  } catch (err) {
+    treeStore.setLoading(dir, false);
+    if (isNotGrantedError(err)) { host.showUnauthorized(projectId); return false; }
+    rebuildTreeRows(true); return false;
+  }
 }
-async function revealAndOpenFile(rawPath, opts) {
-    const projectId = host.currentProject;
-    const relPath = normalizeRelPath(rawPath);
-    if (!projectId || !relPath)
-        return;
-    const existingDirs = new Set(treeStore.listings.keys());
-    for (const dir of ancestorDirs(relPath)) {
-        if (projectId !== host.currentProject || host.mode !== "ready")
-            return;
-        if (treeStore.hasListing(dir)) {
-            if (dir)
-                treeStore.expanded.add(dir);
-            existingDirs.add(dir);
-            continue;
-        }
-        if (await fetchDir(projectId, dir)) {
-            if (dir)
-                treeStore.expanded.add(dir);
-            existingDirs.add(dir);
-        }
-        else
-            break;
-    }
-    if (projectId !== host.currentProject || host.mode !== "ready")
-        return;
-    if (isMarkdownFile(relPath))
-        mdMode = opts.line ? "source" : "rendered";
-    const found = await openFile(relPath, {
-        preserveScroll: false, ...(opts.line ? { line: opts.line } : {}), animateSwap: opts.source !== "follow",
-    });
-    if (projectId !== host.currentProject || host.mode !== "ready")
-        return;
-    if (!found) {
-        const nearest = nearestExistingDir(relPath, existingDirs);
-        treeStore.selectedPath = nearest || null;
-        rebuildTreeRows(true);
-        const idx = nearest ? flatRows.findIndex((r) => r.path === nearest) : -1;
-        if (idx >= 0)
-            treePane.scrollToIndex(idx);
-        return;
-    }
-    const idx = flatRows.findIndex((r) => r.path === relPath);
-    if (idx >= 0)
-        treePane.scrollToIndex(idx);
-    if (opts.source === "follow")
-        treePane.flashPath(relPath);
+
+async function toggleDirectory(dir        )                {
+  if (!host.currentProject) return;
+  const { rows, needsLoad } = treeStore.toggleDirInRows(flatRows, dir, flattenOpts());
+  flatRows = rows;
+  treePane.renderRows(flatRows, treeStore.selectedPath, gitStatus.totalChanges, true);
+  if (needsLoad) await fetchDir(host.currentProject, dir);
 }
-async function openFile(relPath, opts) {
-    const projectId = host.currentProject;
-    if (!projectId)
-        return false;
-    const token = ++previewToken;
-    const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
-    treeStore.selectedPath = relPath;
-    rebuildTreeRows(true);
-    const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll);
-    if (token !== previewToken || projectId !== host.currentProject)
-        return false;
-    if (res.status === "unauthorized") {
-        host.showUnauthorized(projectId);
-        return false;
-    }
-    currentPreview = res.state ?? null;
-    if (currentPreview?.kind === "text" && currentPreview.isMarkdown && !opts.preserveScroll) {
-        mdMode = opts.line ? "source" : "rendered";
-    }
-    crumbsCtrl.render(relPath);
-    syncToolButtons();
-    previewView.render(currentPreview, {
-        wordWrap: settings.wordWrap, mdMode, preserveScroll: opts.preserveScroll,
-        savedScrollTop, animateSwap: Boolean(opts.animateSwap),
-    });
-    if (res.status === "ok" && opts.line && currentPreview?.kind === "text")
-        previewView.scrollToLine(opts.line);
-    host.pushViewNow();
-    return res.status === "ok";
+
+async function revealAndOpenFile(rawPath        , opts                                                )                {
+  const projectId = host.currentProject;
+  const relPath = normalizeRelPath(rawPath);
+  if (!projectId || !relPath) return;
+
+  const existingDirs = new Set        (treeStore.listings.keys());
+  for (const dir of ancestorDirs(relPath)) {
+    if (projectId !== host.currentProject || host.mode !== "ready") return;
+    if (treeStore.hasListing(dir)) { if (dir) treeStore.expanded.add(dir); existingDirs.add(dir); continue; }
+    if (await fetchDir(projectId, dir)) { if (dir) treeStore.expanded.add(dir); existingDirs.add(dir); }
+    else break;
+  }
+  if (projectId !== host.currentProject || host.mode !== "ready") return;
+  if (isMarkdownFile(relPath)) mdMode = opts.line ? "source" : "rendered";
+
+  const found = await openFile(relPath, {
+    preserveScroll: false, ...(opts.line ? { line: opts.line } : {}), animateSwap: opts.source !== "follow",
+  });
+  if (projectId !== host.currentProject || host.mode !== "ready") return;
+  if (!found) {
+    const nearest = nearestExistingDir(relPath, existingDirs);
+    treeStore.selectedPath = nearest || null;
+    treePane.setSelectedPath(treeStore.selectedPath);
+    const idx = nearest ? flatRows.findIndex((r) => r.path === nearest) : -1;
+    if (idx >= 0) treePane.scrollToIndex(idx);
+    return;
+  }
+  const idx = flatRows.findIndex((r) => r.path === relPath);
+  if (idx >= 0) treePane.scrollToIndex(idx);
+  if (opts.source === "follow") treePane.flashPath(relPath);
 }
-async function handleInvalidation(projectId, notice) {
-    if (projectId !== host.currentProject || host.mode !== "ready")
-        return;
-    const plan = treeStore.planInvalidation(notice, currentPreview?.path ?? null);
-    const tasks = [];
-    if (plan.reloadGit)
-        tasks.push(refreshGitStatus(projectId));
-    for (const dir of plan.reloadDirs)
-        tasks.push(fetchDir(projectId, dir));
-    if (plan.reloadOpenFile && currentPreview?.path)
-        tasks.push(openFile(currentPreview.path, { preserveScroll: true }));
-    await Promise.all(tasks);
+
+async function openFile(relPath        , opts                                                                   )                   {
+  const projectId = host.currentProject;
+  if (!projectId) return false;
+  const token = ++previewToken;
+  const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
+  treeStore.selectedPath = relPath;
+  treePane.setSelectedPath(relPath);
+
+  const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll);
+  if (token !== previewToken || projectId !== host.currentProject) return false;
+  if (res.status === "unauthorized") { host.showUnauthorized(projectId); return false; }
+
+  currentPreview = res.state ?? null;
+  if (currentPreview?.kind === "text" && currentPreview.isMarkdown && !opts.preserveScroll) {
+    mdMode = opts.line ? "source" : "rendered";
+  }
+  crumbsCtrl.render(relPath); syncToolButtons();
+  previewView.render(currentPreview, {
+    wordWrap: settings.wordWrap, mdMode, preserveScroll: opts.preserveScroll,
+    savedScrollTop, animateSwap: Boolean(opts.animateSwap),
+  });
+  if (res.status === "ok" && opts.line && currentPreview?.kind === "text") previewView.scrollToLine(opts.line);
+  host.pushViewNow();
+  return res.status === "ok";
 }
-async function refreshGitStatus(projectId) {
-    try {
-        const raw = await ctx.git.status(projectId);
-        if (projectId === host.currentProject)
-            gitStatus = classifyGitStatus(raw);
-    }
-    catch {
-        if (projectId === host.currentProject)
-            gitStatus = classifyGitStatus(null);
-    }
-    rebuildTreeRows(true);
+
+async function handleInvalidation(projectId        , notice                       )                {
+  if (projectId !== host.currentProject || host.mode !== "ready") return;
+  const plan = treeStore.planInvalidation(notice, currentPreview?.path ?? null);
+  const tasks                     = [];
+  if (plan.reloadGit) tasks.push(refreshGitStatus(projectId));
+  for (const dir of plan.reloadDirs) tasks.push(fetchDir(projectId, dir));
+  if (plan.reloadOpenFile && currentPreview?.path) tasks.push(openFile(currentPreview.path, { preserveScroll: true }));
+  await Promise.all(tasks);
 }
+
+async function refreshGitStatus(projectId        )                {
+  try {
+    const raw = await ctx.git.status(projectId);
+    if (projectId === host.currentProject) gitStatus = classifyGitStatus(raw);
+  } catch {
+    if (projectId === host.currentProject) gitStatus = classifyGitStatus(null);
+  }
+  rebuildTreeRows(true);
+}
+
 ctx.settings.onChange((values) => {
-    const prevWrap = settings.wordWrap;
-    settings = readSettings(values);
-    syncToolButtons();
-    rebuildTreeRows(true);
-    if (prevWrap !== settings.wordWrap)
-        renderCurrentPreview(true, false);
+  const prevWrap = settings.wordWrap;
+  settings = readSettings(values);
+  syncToolButtons(); rebuildTreeRows(true);
+  if (prevWrap !== settings.wordWrap) renderCurrentPreview(true, false);
 });
 ctx.onDispose?.(() => {
-    host.dispose();
-    document.removeEventListener("keydown", onKeyDown);
-    crumbsCtrl.dispose();
-    treePane.dispose();
-    previewView.dispose();
-    stopBreakpoint();
+  host.dispose(); document.removeEventListener("keydown", onKeyDown);
+  crumbsCtrl.dispose(); treePane.dispose(); previewView.dispose(); stopBreakpoint();
 });
-syncToolButtons();
-syncLayout();
+
+syncToolButtons(); syncLayout();
 await host.start(async () => {
-    followState = { enabled: readFollowEnabled(await ctx.data.read(FOLLOW_ENABLED_KEY).catch(() => true)), paused: false };
-    syncFollowButton();
+  followState = { enabled: readFollowEnabled(await ctx.data.read(FOLLOW_ENABLED_KEY).catch(() => true)), paused: false };
+  syncFollowButton();
 });

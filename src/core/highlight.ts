@@ -74,10 +74,12 @@ export function computeLineStates(lines: readonly string[], lang: LanguageId): U
   return states;
 }
 
-/** 对单行代码执行词法切分，返回合并后的 Token 数组。 */
+export const MAX_HIGHLIGHT_LINE_LENGTH = 2000;
+
+/** 对单行代码执行词法切分，返回合并后的 Token 数组；超长行直接退回纯文本。 */
 export function tokenizeLine(line: string, lang: LanguageId, startState: LineState = 0): Token[] {
   if (!line) return [];
-  if (lang === "plain") return [{ type: "plain", text: line }];
+  if (lang === "plain" || line.length > MAX_HIGHLIGHT_LINE_LENGTH) return [{ type: "plain", text: line }];
 
   if (lang === "diff") {
     if (line.startsWith("@@")) return [{ type: "kw", text: line }];

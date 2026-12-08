@@ -9,7 +9,7 @@ import {
   type WorkspaceRepo, type WorkspaceStash, type WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
 import { GitDetailView } from "./git-detail.ts";
-import { renderBranchSummary, renderChangesList, renderHistoryList, renderRefsList } from "./git-lists.ts";
+import { ChangesListView, HistoryListView, renderBranchSummary, renderRefsList } from "./git-lists.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { bindWidthBreakpoint, currentSelectionText, WorkspacePageHost } from "./page-runtime.ts";
 import { buildStateView } from "./project-bar.ts";
@@ -153,6 +153,22 @@ const tabRefs = makeTabBtn("refs", "分支", "git-branch");
 segBar.append(tabChanges.btn, tabHistory.btn, tabRefs.btn);
 
 const leftBody = el("div", "git-left-body");
+const refsBody = el("div", "git-refs-body");
+const changesView = new ChangesListView((target) => {
+  selectedCommit = null;
+  void openDiff(target);
+  if (isNarrow) { narrowShowDetail = true; syncLayout(); }
+});
+const historyView = new HistoryListView(
+  (commit) => {
+    selectedCommit = commit; selectedDiff = null;
+    historyView.setSelectedOid(commit.oid);
+    detailView.renderCommit(commit); host.pushViewNow();
+    if (isNarrow) { narrowShowDetail = true; syncLayout(); }
+  },
+  () => void loadMoreCommits(),
+);
+leftBody.append(changesView.rootEl, historyView.rootEl, refsBody);
 leftPane.append(segBar, leftBody);
 const detailView = new GitDetailView(() => { narrowShowDetail = false; syncLayout(); });
 
@@ -184,24 +200,18 @@ function syncTabs(): void {
 }
 
 function renderLeftContent(): void {
+  changesView.rootEl.hidden = activeTab !== "changes";
+  historyView.rootEl.hidden = activeTab !== "history";
+  refsBody.hidden = activeTab !== "refs";
   if (activeTab === "changes") {
-    renderChangesList(leftBody, classified, selectedDiff, (target) => {
-      selectedCommit = null; void openDiff(target);
-      if (isNarrow) { narrowShowDetail = true; syncLayout(); }
-    });
+    changesView.update(classified, selectedDiff, true);
   } else if (activeTab === "history") {
-    renderHistoryList(leftBody, {
+    historyView.update({
       isSubdir: Boolean(repoInfo?.subdir), commits, selectedOid: selectedCommit?.oid ?? null,
       hasMore: hasMoreCommits, loadingMore: loadingMoreCommits,
-      onSelectCommit: (commit) => {
-        selectedCommit = commit; selectedDiff = null;
-        renderLeftContent(); detailView.renderCommit(commit); host.pushViewNow();
-        if (isNarrow) { narrowShowDetail = true; syncLayout(); }
-      },
-      onLoadMore: () => void loadMoreCommits(),
     });
   } else {
-    renderRefsList(leftBody, { isSubdir: Boolean(repoInfo?.subdir), refs, worktrees, stashes });
+    renderRefsList(refsBody, { isSubdir: Boolean(repoInfo?.subdir), refs, worktrees, stashes });
   }
 }
 
@@ -234,7 +244,7 @@ async function openDiff(target: SelectedDiffTarget): Promise<void> {
   const token = ++diffToken;
   const same = selectedDiff?.path === target.path && selectedDiff?.section === target.section && selectedDiff?.origPath === target.origPath;
   selectedDiff = target;
-  if (activeTab === "changes") renderLeftContent();
+  changesView.setSelected(selectedDiff);
   if (!same) detailView.showTargetHeader(target);
 
   try {
@@ -280,6 +290,6 @@ async function handleInvalidation(projectId: string, notice: WorkspaceInvalidati
   else if (plan.reloadSelectedDiff && selectedDiff) await openDiff(selectedDiff);
 }
 
-ctx.onDispose?.(() => { host.dispose(); detailView.dispose(); stopBreakpoint(); });
+ctx.onDispose?.(() => { host.dispose(); changesView.dispose(); historyView.dispose(); detailView.dispose(); stopBreakpoint(); });
 syncLayout(); syncTabs();
 await host.start();

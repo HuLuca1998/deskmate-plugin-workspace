@@ -49,4 +49,11 @@ describe("代码高亮器（零依赖主题词法切分）", () => {
     assert.equal(tokens.find((t) => t.text === '"name"')?.type, "prop");
     assert.equal(tokens.find((t) => t.text === '"workspace"')?.type, "str");
   });
+
+  it("超过 2000 字符的超长行退回纯文本不切词", () => {
+    const longLine = `const x = ${"1 + ".repeat(600)}0;`;
+    assert.ok(longLine.length > 2000);
+    const tokens = tokenizeLine(longLine, "ts", 0);
+    assert.deepEqual(tokens, [{ type: "plain", text: longLine }]);
+  });
 });

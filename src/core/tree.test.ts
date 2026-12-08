@@ -140,6 +140,41 @@ describe("FileTreeStore 懒展开与扁平化", () => {
     assert.equal(store.expanded.has("a"), true);
     assert.equal(store.expanded.has("a/b"), true);
   });
+
+  it("toggleDirInRows 局部插删行并保留未变行的对象引用，且忽略规则在 setListing 时缓存", () => {
+    const store = new FileTreeStore();
+    const rules = parseGitIgnore("*.tmp\n");
+    store.setIgnoreRules(rules);
+    store.setListing("", {
+      truncated: false,
+      entries: [
+        { name: "src", kind: "dir" },
+        { name: "README.md", kind: "file" },
+      ],
+    });
+    store.setListing("src", {
+      truncated: false,
+      entries: [
+        { name: "a.ts", kind: "file" },
+        { name: "skip.tmp", kind: "file" },
+      ],
+    });
+    const opts = { showIgnored: false, showHidden: true };
+    const initial = store.flatten(opts);
+    assert.deepEqual(initial.map((r) => r.path), ["src", "README.md"]);
+    const readmeRef = initial[1];
+
+    const expanded = store.toggleDirInRows(initial, "src", opts);
+    assert.equal(expanded.expanded, true);
+    assert.equal(expanded.needsLoad, false);
+    assert.deepEqual(expanded.rows.map((r) => r.path), ["src", "src/a.ts", "README.md"]);
+    assert.equal(expanded.rows[2], readmeRef);
+
+    const collapsed = store.toggleDirInRows(expanded.rows, "src", opts);
+    assert.equal(collapsed.expanded, false);
+    assert.deepEqual(collapsed.rows.map((r) => r.path), ["src", "README.md"]);
+    assert.equal(collapsed.rows[1], readmeRef);
+  });
 });
 
 describe("FileTreeStore 缓存失效规划", () => {

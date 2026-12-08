@@ -160,11 +160,30 @@
 .git-left-body {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.git-vlist {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  padding: 2px 8px 12px;
+}
+.git-refs-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 2px 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.group-head.is-vhead {
+  align-items: flex-end;
+  padding-bottom: 4px;
 }
 
 /* 改动分组与三级排版层次 */

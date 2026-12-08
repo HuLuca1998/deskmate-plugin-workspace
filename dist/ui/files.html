@@ -6,7 +6,45 @@
     <title>工作区 · 文件</title>
     <link rel="stylesheet" href="./common.css" />
     <link rel="stylesheet" href="./files.css" />
+        <link rel="modulepreload" href="../core/format.js" />
+    <link rel="modulepreload" href="../core/highlight-lang.js" />
+    <link rel="modulepreload" href="../core/highlight-markup.js" />
+    <link rel="modulepreload" href="../core/highlight.js" />
+    <link rel="modulepreload" href="../core/markdown.js" />
+    <link rel="modulepreload" href="../core/files-state.js" />
+    <link rel="modulepreload" href="../core/git-status.js" />
+    <link rel="modulepreload" href="../core/open-follow.js" />
+    <link rel="modulepreload" href="../core/settings.js" />
+    <link rel="modulepreload" href="../core/tree.js" />
+    <link rel="modulepreload" href="../sdk/deskmate.js" />
+    <link rel="modulepreload" href="./icons.js" />
+    <link rel="modulepreload" href="./files-crumbs.js" />
+    <link rel="modulepreload" href="./markdown-view.js" />
+    <link rel="modulepreload" href="./project-bar.js" />
+    <link rel="modulepreload" href="./virtual-list.js" />
+    <link rel="modulepreload" href="./files-preview.js" />
+    <link rel="modulepreload" href="./files-tree-pane.js" />
+    <link rel="modulepreload" href="../core/git-view.js" />
+    <link rel="modulepreload" href="./page-runtime.js" />
+    <link rel="modulepreload" href="./files-page.js" />
     <script type="module" src="./files-page.js"></script>
   </head>
-  <body></body>
+  <body>
+    <div class="app-shell boot-skel" aria-busy="true" aria-label="正在载入工作区">
+      <header class="topbar">
+        <span class="skel-pill" style="width:86px"></span>
+        <span class="topbar-sep"></span>
+        <span class="skel-pill" style="width:128px"></span>
+        <div class="topbar-actions"><span class="skel-dot"></span><span class="skel-dot"></span></div>
+      </header>
+      <div class="skel-body">
+        <div class="skel-main">
+          <span class="skel-line" style="width:42%"></span>
+          <span class="skel-line" style="width:76%"></span>
+          <span class="skel-line" style="width:64%"></span>
+          <span class="skel-line" style="width:52%"></span>
+        </div>
+      </div>
+    </div>
+  </body>
 </html>

@@ -114,6 +114,7 @@ const host = new WorkspacePageHost({
     ]);
     if (host.isStale(token, projectId)) return "other";
     ignoreRules = gitignoreRes && !gitignoreRes.binary ? parseGitIgnore(gitignoreRes.text) : [];
+    treeStore.setIgnoreRules(ignoreRules);
     rebuildTreeRows(keepSelection);
     return "ready";
   },
@@ -270,12 +271,16 @@ function renderCurrentPreview(preserveScroll: boolean, animateSwap: boolean): vo
   });
 }
 
-function rebuildTreeRows(preserveScroll: boolean): void {
-  flatRows = treeStore.flatten({
+function flattenOpts() {
+  return {
     fileDecorations: gitStatus.fileDecorations, dirtyDirs: gitStatus.dirtyDirs,
     ignoredPaths: gitStatus.ignoredPaths, ignoreRules,
     showIgnored: settings.showIgnored, showHidden: settings.showHidden, filter: filterQuery,
-  });
+  };
+}
+
+function rebuildTreeRows(preserveScroll: boolean): void {
+  flatRows = treeStore.flatten(flattenOpts());
   treePane.renderRows(flatRows, treeStore.selectedPath, gitStatus.totalChanges, preserveScroll);
 }
 
@@ -294,8 +299,9 @@ async function fetchDir(projectId: string, dir: string): Promise<boolean> {
 
 async function toggleDirectory(dir: string): Promise<void> {
   if (!host.currentProject) return;
-  const { needsLoad } = treeStore.toggleDir(dir);
-  rebuildTreeRows(true);
+  const { rows, needsLoad } = treeStore.toggleDirInRows(flatRows, dir, flattenOpts());
+  flatRows = rows;
+  treePane.renderRows(flatRows, treeStore.selectedPath, gitStatus.totalChanges, true);
   if (needsLoad) await fetchDir(host.currentProject, dir);
 }
 
@@ -320,7 +326,8 @@ async function revealAndOpenFile(rawPath: string, opts: { line?: number; source:
   if (projectId !== host.currentProject || host.mode !== "ready") return;
   if (!found) {
     const nearest = nearestExistingDir(relPath, existingDirs);
-    treeStore.selectedPath = nearest || null; rebuildTreeRows(true);
+    treeStore.selectedPath = nearest || null;
+    treePane.setSelectedPath(treeStore.selectedPath);
     const idx = nearest ? flatRows.findIndex((r) => r.path === nearest) : -1;
     if (idx >= 0) treePane.scrollToIndex(idx);
     return;
@@ -335,7 +342,8 @@ async function openFile(relPath: string, opts: { preserveScroll: boolean; line?:
   if (!projectId) return false;
   const token = ++previewToken;
   const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
-  treeStore.selectedPath = relPath; rebuildTreeRows(true);
+  treeStore.selectedPath = relPath;
+  treePane.setSelectedPath(relPath);
 
   const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll);
   if (token !== previewToken || projectId !== host.currentProject) return false;

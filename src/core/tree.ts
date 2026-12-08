@@ -157,12 +157,25 @@ export class FileTreeStore {
   readonly listings = new Map<string, WorkspaceListing>();
   readonly loading = new Set<string>();
   selectedPath: string | null = null;
+  private ignoreRules: readonly GitIgnoreRule[] = [];
+  private readonly ruleIgnored = new Map<string, Set<string>>();
 
   reset(): void {
     this.expanded.clear();
     this.listings.clear();
     this.loading.clear();
+    this.ruleIgnored.clear();
     this.selectedPath = null;
+  }
+
+  /** 更新 .gitignore 规则集并仅重算一次各已缓存目录的忽略集合。 */
+  setIgnoreRules(rules: readonly GitIgnoreRule[]): void {
+    this.ignoreRules = rules;
+    this.ruleIgnored.clear();
+    if (rules.length === 0) return;
+    for (const [dir, listing] of this.listings) {
+      this.cacheDirIgnored(dir, listing);
+    }
   }
 
   hasListing(dir: string): boolean {
@@ -179,6 +192,23 @@ export class FileTreeStore {
     const key = normalizeRelPath(dir);
     this.listings.set(key, listing);
     this.loading.delete(key);
+    this.cacheDirIgnored(key, listing);
+  }
+
+  private cacheDirIgnored(dir: string, listing: WorkspaceListing): void {
+    if (this.ignoreRules.length === 0) {
+      this.ruleIgnored.delete(dir);
+      return;
+    }
+    const set = new Set<string>();
+    for (const entry of listing.entries) {
+      if (entry.name === ".git") continue;
+      const fullPath = dir ? `${dir}/${entry.name}` : entry.name;
+      if (isPathIgnoredByRules(fullPath, entry.kind === "dir", this.ignoreRules)) {
+        set.add(entry.name);
+      }
+    }
+    this.ruleIgnored.set(dir, set);
   }
 
   /**
@@ -193,6 +223,49 @@ export class FileTreeStore {
     }
     this.expanded.add(key);
     return { expanded: true, needsLoad: !this.listings.has(key) };
+  }
+
+  /**
+   * 局部增删行数组完成展开/折叠（避免每次全量扁平化，同时保持未变行对象引用不变供虚拟列表复用节点）。
+   */
+  toggleDirInRows(
+    rows: readonly FlatTreeRow[],
+    dir: string,
+    opts: FlattenOptions,
+  ): { rows: FlatTreeRow[]; expanded: boolean; needsLoad: boolean } {
+    const key = normalizeRelPath(dir);
+    const { expanded, needsLoad } = this.toggleDir(key);
+    const query = opts.filter?.trim() ?? "";
+    if (query) return { rows: this.flatten(opts), expanded, needsLoad };
+
+    const idx = rows.findIndex((r) => r.path === key && r.kind === "dir");
+    if (idx < 0) return { rows: this.flatten(opts), expanded, needsLoad };
+
+    const cur = rows[idx]!;
+    if (!expanded) {
+      let end = idx + 1;
+      while (end < rows.length && rows[end]!.depth > cur.depth) end++;
+      const dirtyDot = opts.dirtyDirs?.get(key);
+      const nextRow: FlatTreeRow = {
+        ...cur,
+        expanded: false,
+        loading: false,
+        ...(dirtyDot ? { dirtyDot } : { dirtyDot: undefined }),
+      };
+      if (!dirtyDot) delete nextRow.dirtyDot;
+      const next = rows.slice(0, idx);
+      next.push(nextRow);
+      for (let i = end; i < rows.length; i++) next.push(rows[i]!);
+      return { rows: next, expanded, needsLoad };
+    }
+
+    const nextRow: FlatTreeRow = { ...cur, expanded: true, loading: needsLoad };
+    delete nextRow.dirtyDot;
+    const inserted = needsLoad ? [] : this.flattenSubtree(key, cur.depth + 1, opts);
+    const next = rows.slice(0, idx);
+    next.push(nextRow, ...inserted);
+    for (let i = idx + 1; i < rows.length; i++) next.push(rows[i]!);
+    return { rows: next, expanded, needsLoad };
   }
 
   /** 展开某个路径的所有祖先目录，返回尚未缓存、需要拉取的目录列表（从浅到深）。 */
@@ -281,80 +354,65 @@ export class FileTreeStore {
     return { reloadDirs, reloadOpenFile, reloadGit };
   }
 
-  /** 将已加载且展开的树扁平化为虚拟列表行数组。 */
-  flatten(opts: FlattenOptions): FlatTreeRow[] {
+  /** 仅扁平化某个目录的子树（不重跑整棵树），供局部展开插行复用。 */
+  flattenSubtree(dir: string, startDepth: number, opts: FlattenOptions): FlatTreeRow[] {
+    if (opts.ignoreRules && opts.ignoreRules !== this.ignoreRules) {
+      this.setIgnoreRules(opts.ignoreRules);
+    }
     const query = opts.filter?.trim().toLowerCase() ?? "";
     const rows: FlatTreeRow[] = [];
 
-    const visit = (dir: string, depth: number): void => {
-      const listing = this.listings.get(dir);
+    const visit = (curDir: string, depth: number): void => {
+      const listing = this.listings.get(curDir);
       if (!listing) return;
+      const dirIgnored = this.ruleIgnored.get(curDir);
 
       for (const entry of listing.entries) {
-        // 永远不把 .git 元数据目录或 worktree .git 文件展给普通文件树
         if (entry.name === ".git") continue;
-
-        const fullPath = dir ? `${dir}/${entry.name}` : entry.name;
+        const fullPath = curDir ? `${curDir}/${entry.name}` : entry.name;
         const isDir = entry.kind === "dir";
-        const isHidden = entry.name.startsWith(".");
         const deco = opts.fileDecorations?.get(fullPath);
         const ignored =
           Boolean(deco?.ignored) ||
           Boolean(opts.ignoredPaths?.has(fullPath)) ||
-          (opts.ignoreRules ? isPathIgnoredByRules(fullPath, isDir, opts.ignoreRules) : false);
+          Boolean(dirIgnored?.has(entry.name));
 
         if (!opts.showIgnored && ignored) continue;
-        if (!opts.showHidden && isHidden && !deco) continue;
+        if (!opts.showHidden && entry.name.startsWith(".") && !deco) continue;
 
         const isExpanded = isDir && this.expanded.has(fullPath);
         const isLoading = isDir && this.loading.has(fullPath);
-        const dirtyDot =
-          isDir && !isExpanded ? opts.dirtyDirs?.get(fullPath) : undefined;
+        const dirtyDot = isDir && !isExpanded ? opts.dirtyDirs?.get(fullPath) : undefined;
+        const row: FlatTreeRow = {
+          path: fullPath,
+          name: entry.name,
+          kind: entry.kind,
+          depth,
+          expanded: isExpanded,
+          loading: isLoading,
+          ...(entry.size !== undefined ? { size: entry.size } : {}),
+          ...(deco ? { gitBadge: deco.badge, gitTone: deco.tone } : {}),
+          ...(dirtyDot ? { dirtyDot } : {}),
+          ignored,
+        };
 
         if (!query) {
-          rows.push({
-            path: fullPath,
-            name: entry.name,
-            kind: entry.kind,
-            depth,
-            expanded: isExpanded,
-            loading: isLoading,
-            ...(entry.size !== undefined ? { size: entry.size } : {}),
-            ...(deco ? { gitBadge: deco.badge, gitTone: deco.tone } : {}),
-            ...(dirtyDot ? { dirtyDot } : {}),
-            ignored,
-          });
+          rows.push(row);
           if (isExpanded) visit(fullPath, depth + 1);
         } else {
-          // 筛选模式：保留名称命中的项或包含命中后代的已展开目录
           const selfMatch =
             entry.name.toLowerCase().includes(query) ||
             fullPath.toLowerCase().includes(query);
           const before = rows.length;
-          const row: FlatTreeRow = {
-            path: fullPath,
-            name: entry.name,
-            kind: entry.kind,
-            depth,
-            expanded: isExpanded,
-            loading: isLoading,
-            ...(entry.size !== undefined ? { size: entry.size } : {}),
-            ...(deco ? { gitBadge: deco.badge, gitTone: deco.tone } : {}),
-            ...(dirtyDot ? { dirtyDot } : {}),
-            ignored,
-          };
           rows.push(row);
           if (isExpanded) visit(fullPath, depth + 1);
-          const childMatched = rows.length > before + 1;
-          if (!selfMatch && !childMatched) {
-            rows.pop();
-          }
+          if (!selfMatch && rows.length === before + 1) rows.pop();
         }
       }
 
       if (listing.truncated && !query) {
         rows.push({
-          path: `${dir ? `${dir}/` : ""}__truncated__`,
+          path: `${curDir ? `${curDir}/` : ""}__truncated__`,
           name: "目录条目过多，已按上限截断展示",
           kind: "notice",
           depth,
@@ -365,7 +423,12 @@ export class FileTreeStore {
       }
     };
 
-    visit("", 0);
+    visit(normalizeRelPath(dir), startDepth);
     return rows;
+  }
+
+  /** 将已加载且展开的树扁平化为虚拟列表行数组。 */
+  flatten(opts: FlattenOptions): FlatTreeRow[] {
+    return this.flattenSubtree("", 0, opts);
   }
 }

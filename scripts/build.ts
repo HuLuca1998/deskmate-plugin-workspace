@@ -58,11 +58,48 @@ if (fs.existsSync(tscBin)) {
   compileWithNode();
 }
 
+/** 递归收集入口 JS 的静态 ESM 依赖（不含动态 import()），生成 modulepreload 列表。 */
+function collectStaticModules(entryFile: string, htmlDir: string): string[] {
+  const visited = new Set<string>();
+  const ordered: string[] = [];
+  const staticImportRe = /(?:^|\n)\s*(?:import|export)\s+(?:[^"']*?\s+from\s+)?["'](\.\.?\/[^"']+\.js)["']/g;
+  const visit = (file: string): void => {
+    const abs = path.resolve(file);
+    if (visited.has(abs) || !fs.existsSync(abs)) return;
+    visited.add(abs);
+    const code = fs.readFileSync(abs, "utf8");
+    for (const m of code.matchAll(staticImportRe)) {
+      const spec = m[1];
+      if (!spec) continue;
+      visit(path.resolve(path.dirname(abs), spec));
+    }
+    ordered.push(abs);
+  };
+  visit(entryFile);
+  return ordered.map((abs) => {
+    const rel = path.relative(htmlDir, abs).split(path.sep).join("/");
+    return rel.startsWith(".") ? rel : `./${rel}`;
+  });
+}
+
 for (const file of walk(uiDir)) {
   const rel = path.relative(uiDir, file);
   const outPath = path.join(distDir, "ui", rel);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.copyFileSync(file, outPath);
+  if (rel.endsWith(".html")) {
+    let html = fs.readFileSync(file, "utf8");
+    const m = /<script\s+type="module"\s+src="([^"]+)"><\/script>/.exec(html);
+    if (m?.[1]) {
+      const htmlDir = path.dirname(outPath);
+      const entry = path.resolve(htmlDir, m[1]);
+      const mods = collectStaticModules(entry, htmlDir);
+      const links = mods.map((href) => `    <link rel="modulepreload" href="${href}" />`).join("\n");
+      if (links) html = html.replace(m[0], `${links}\n    ${m[0]}`);
+    }
+    fs.writeFileSync(outPath, html, "utf8");
+  } else {
+    fs.copyFileSync(file, outPath);
+  }
 }
 
 // 统计 dist/ 内全部文件及两个菜单页面的首包体积（原始 + gzip）

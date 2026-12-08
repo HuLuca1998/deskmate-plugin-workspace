@@ -6,7 +6,37 @@
     <title>工作区 · Git</title>
     <link rel="stylesheet" href="./common.css" />
     <link rel="stylesheet" href="./git.css" />
+        <link rel="modulepreload" href="../core/diff.js" />
+    <link rel="modulepreload" href="../core/format.js" />
+    <link rel="modulepreload" href="../core/git-status.js" />
+    <link rel="modulepreload" href="../core/git-view.js" />
+    <link rel="modulepreload" href="../core/open-follow.js" />
+    <link rel="modulepreload" href="../sdk/deskmate.js" />
+    <link rel="modulepreload" href="./icons.js" />
+    <link rel="modulepreload" href="./project-bar.js" />
+    <link rel="modulepreload" href="../core/tree.js" />
+    <link rel="modulepreload" href="./virtual-list.js" />
+    <link rel="modulepreload" href="./git-detail.js" />
+    <link rel="modulepreload" href="./git-lists.js" />
+    <link rel="modulepreload" href="./page-runtime.js" />
+    <link rel="modulepreload" href="./git-page.js" />
     <script type="module" src="./git-page.js"></script>
   </head>
-  <body></body>
+  <body>
+    <div class="app-shell boot-skel" aria-busy="true" aria-label="正在载入 Git 面板">
+      <header class="topbar">
+        <span class="skel-pill" style="width:86px"></span>
+        <span class="topbar-sep"></span>
+        <span class="skel-pill" style="width:104px"></span>
+        <div class="topbar-actions"><span class="skel-dot"></span></div>
+      </header>
+      <div class="skel-body">
+        <div class="skel-main">
+          <span class="skel-line" style="width:36%"></span>
+          <span class="skel-line" style="width:68%"></span>
+          <span class="skel-line" style="width:58%"></span>
+        </div>
+      </div>
+    </div>
+  </body>
 </html>

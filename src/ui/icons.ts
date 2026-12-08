@@ -171,16 +171,28 @@ const PATHS: Record<IconName, string[]> = {
   ],
 };
 
-export function icon(name: IconName, extraClass = ""): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", extraClass ? `ic ${extraClass}` : "ic");
-  for (const d of PATHS[name]) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
+const ICON_CACHE = new Map<IconName, SVGSVGElement>();
+
+function iconTemplate(name: IconName): SVGSVGElement {
+  let tpl = ICON_CACHE.get(name);
+  if (!tpl) {
+    tpl = document.createElementNS(SVG_NS, "svg");
+    tpl.setAttribute("viewBox", "0 0 16 16");
+    tpl.setAttribute("aria-hidden", "true");
+    tpl.setAttribute("class", "ic");
+    for (const d of PATHS[name]) {
+      const p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", d);
+      tpl.appendChild(p);
+    }
+    ICON_CACHE.set(name, tpl);
   }
+  return tpl;
+}
+
+export function icon(name: IconName, extraClass = ""): SVGSVGElement {
+  const svg = iconTemplate(name).cloneNode(true) as SVGSVGElement;
+  if (extraClass) svg.setAttribute("class", `ic ${extraClass}`);
   return svg;
 }
 
