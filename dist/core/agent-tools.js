@@ -16,6 +16,9 @@ async function show(host, call, make) {
         return target;
     try {
         const opened = await host.open(target, call.origin.session);
+        // 面板开了不等于主人看到了内容：文件不在就照实说，别让模型以为已经给看了
+        if (opened.kind === "file" && (await host.exists(opened.project, opened.path)) === false)
+            return `There is no file at ${opened.path} in this project. Check the path (list the directory with your own tools) and try again.`;
         const what = "path" in opened ? opened.path : "oid" in opened ? opened.oid : opened.name;
         const line = opened.kind === "file" && opened.line ? ` at line ${opened.line}` : "";
         return `Shown to the owner beside the conversation: ${what}${line}. They can see it now; do not paste its contents.`;
@@ -41,7 +44,9 @@ export function agentTools(host) {
                 const path = str(args.path);
                 if (!path)
                     return "Give the file's path.";
-                const line = Number.isInteger(args.line) && args.line >= 1 ? args.line : undefined;
+                // 模型常把数字传成字符串："12" 也认
+                const n = typeof args.line === "string" && /^\d+$/.test(args.line) ? Number(args.line) : args.line;
+                const line = typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : undefined;
                 return { kind: "file", project, path, ...(line ? { line } : {}) };
             }),
         },

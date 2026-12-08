@@ -11,6 +11,7 @@ function setup(view?: ViewState, fail?: unknown) {
       opened.push({ target, session });
       return "path" in target ? { ...target, path: target.path.replace("/root/", "") } : target;
     },
+    exists: async (_project, path) => (path.includes("gone") ? false : path.includes("unknown") ? undefined : true),
     view: () => view,
   });
   const run = (name: string, args: Record<string, unknown>, origin: { session: string; project: string } | null = { session: "s1", project: "p" }) =>
@@ -33,13 +34,18 @@ test("open_file：用调用来处的项目和对话，行号只收正整数，�
   assert.match(String(await s.run("open_file", { path: " /root/docs/a.md ", line: 12 })), /docs\/a\.md at line 12/);
   await s.run("open_file", { path: "b.ts", line: 0 });
   await s.run("open_file", { path: "c.ts", line: "3" });
+  await s.run("open_file", { path: "d.ts", line: "x" });
   assert.deepEqual(s.opened, [
     { target: { kind: "file", project: "p", path: "/root/docs/a.md", line: 12 }, session: "s1" },
     { target: { kind: "file", project: "p", path: "b.ts" }, session: "s1" },
-    { target: { kind: "file", project: "p", path: "c.ts" }, session: "s1" },
+    { target: { kind: "file", project: "p", path: "c.ts", line: 3 }, session: "s1" },
+    { target: { kind: "file", project: "p", path: "d.ts" }, session: "s1" },
   ]);
+  // 文件不在：照实说，不说「已经给主人看了」；查不了的照常算开了
+  assert.match(String(await s.run("open_file", { path: "gone.md" })), /There is no file at gone\.md/);
+  assert.match(String(await s.run("open_file", { path: "unknown.md" })), /Shown to the owner/);
   assert.match(String(await s.run("open_file", {})), /Give the file's path/);
-  assert.equal(s.opened.length, 3);
+  assert.equal(s.opened.length, 6);
 });
 
 test("不是从对话调的不开；没授权、路径在项目外回的话告诉模型该怎么办", async () => {

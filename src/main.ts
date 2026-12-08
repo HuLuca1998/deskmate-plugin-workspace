@@ -13,6 +13,11 @@ export async function activate(ctx: PluginContext): Promise<void> {
   await ctx.tools.register(
     agentTools({
       open: (target, session) => ctx.open(target, session ? { session } : {}),
+      exists: (project, path) =>
+        ctx.workspace.stat(project, [path]).then(
+          ([stat]) => (stat ? !("missing" in stat) : undefined),
+          () => undefined,
+        ),
       view: () => view,
     }),
   );
