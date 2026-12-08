@@ -60,6 +60,9 @@ describe("classifyGitStatus 状态归类与脏目录计算", () => {
     assert.equal(res.dirtyDirs.get("src"), "danger");
     assert.equal(res.dirtyDirs.get("notes"), "ok");
     assert.equal(res.dirtyDirs.has("dist"), false);
+    assert.equal(res.dirtyDirCounts.get("src"), 5);
+    assert.equal(res.dirtyDirCounts.get("notes"), 1);
+    assert.equal(res.dirtyDirCounts.has("dist"), false);
   });
 
   it("summarizeBranch 正确处理正常分支与游离 HEAD", () => {

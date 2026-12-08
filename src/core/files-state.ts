@@ -11,6 +11,47 @@ export const TREE_MIN_WIDTH = 180;
 export const TREE_MAX_WIDTH = 360;
 export const TREE_DEFAULT_WIDTH = 240;
 export const SIBLING_MENU_LIMIT = 120;
+export const PROJECT_UI_STATE_KEY = "workspaceUiState";
+
+export interface PersistedProjectUi {
+  treeWidth?: number;
+  treeOpen?: boolean;
+  expanded?: string[];
+  lastFile?: string;
+}
+
+/** 校验 ctx.data 读出的按项目 UI 记忆（硬规矩 4：存盘数据当 unknown 逐项检查）。 */
+export function readProjectUiState(raw: unknown, projectId: string): PersistedProjectUi {
+  if (!raw || typeof raw !== "object") return {};
+  const entry = (raw as Record<string, unknown>)[projectId];
+  if (!entry || typeof entry !== "object") return {};
+  const o = entry as Record<string, unknown>;
+  const out: PersistedProjectUi = {};
+  if (typeof o.treeWidth === "number" && Number.isFinite(o.treeWidth)) {
+    out.treeWidth = clampTreeWidth(o.treeWidth, 0);
+  }
+  if (typeof o.treeOpen === "boolean") out.treeOpen = o.treeOpen;
+  if (Array.isArray(o.expanded)) {
+    out.expanded = o.expanded.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 200);
+  }
+  if (typeof o.lastFile === "string" && o.lastFile.length > 0) out.lastFile = o.lastFile;
+  return out;
+}
+
+export function mergeProjectUiState(
+  raw: unknown,
+  projectId: string,
+  patch: PersistedProjectUi,
+): Record<string, PersistedProjectUi> {
+  const base: Record<string, PersistedProjectUi> = {};
+  if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (v && typeof v === "object") base[k] = readProjectUiState({ [k]: v }, k);
+    }
+  }
+  base[projectId] = { ...base[projectId], ...patch };
+  return base;
+}
 
 export type TreeItemIconKind =
   | "folder"

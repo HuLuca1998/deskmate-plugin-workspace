@@ -41,6 +41,7 @@
 }
 .crumb-btn:hover { background: var(--secondary); color: var(--foreground); }
 .crumb-btn:active { transform: scale(0.96); }
+.crumb-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .crumb-btn.is-current {
   color: var(--foreground);
   font-weight: 600;
@@ -160,9 +161,9 @@
   gap: 1px;
   animation: pop-in var(--m-pop) var(--m-ease-pop) backwards;
 }
-@keyframes pop-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.96); }
-  to { opacity: 1; transform: none; }
+.crumb-popover.is-closing {
+  pointer-events: none;
+  animation: pop-out calc(var(--m-pop) * 0.6) ease-in forwards;
 }
 
 .crumb-pop-item {
@@ -181,6 +182,7 @@
   text-align: left;
 }
 .crumb-pop-item:hover { background: var(--secondary); }
+.crumb-pop-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .crumb-pop-item.is-active {
   background: var(--primary-soft);
   color: var(--primary);
@@ -346,7 +348,7 @@
 .md-task-box.is-checked {
   background: var(--ok-soft);
   border-color: var(--ok);
-  color: var(--ok);
+  color: var(--ok-ink);
 }
 
 .md-table-wrap {
@@ -387,6 +389,7 @@
   cursor: pointer;
 }
 .md-link:hover { text-decoration-color: var(--primary); }
+.md-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
 
 .md-ext-link {
   color: var(--foreground);
@@ -492,15 +495,15 @@
   font-size: 11.5px;
 }
 
-/* 词法高亮色：全部由主题变量派生，保证深浅对比度 */
+/* 词法高亮色：全部由主题变量派生，高对比字色保证深浅主题均 ≥ 4.5:1 */
 .tok-kw { color: var(--primary); font-weight: 500; }
-.tok-str { color: var(--ok); }
-.tok-num { color: var(--warn); }
+.tok-str { color: var(--ok-ink); }
+.tok-num { color: var(--warn-ink); }
 .tok-com { color: var(--muted-foreground); font-style: italic; }
-.tok-type { color: color-mix(in srgb, var(--primary) 62%, var(--ok)); }
+.tok-type { color: color-mix(in srgb, var(--primary) 62%, var(--ok-ink)); }
 .tok-fn { color: color-mix(in srgb, var(--primary) 72%, var(--foreground)); }
-.tok-prop { color: color-mix(in srgb, var(--warn) 66%, var(--foreground)); }
-.tok-tag { color: var(--destructive); }
+.tok-prop { color: color-mix(in srgb, var(--warn-ink) 74%, var(--foreground)); }
+.tok-tag { color: var(--danger-ink); }
 .tok-op { color: color-mix(in srgb, var(--foreground) 68%, var(--muted-foreground)); }
 
 /* 图片预览（带主题变量透明棋盘格底） */
@@ -636,6 +639,7 @@
   white-space: nowrap;
 }
 .tree-row:hover { background: var(--secondary); }
+.tree-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .tree-row.is-selected { background: var(--primary-soft); font-weight: 600; }
 .tree-row.is-ignored { color: var(--muted-foreground); }
 .tree-row.is-notice { cursor: default; color: var(--muted-foreground); font-size: 11px; font-style: italic; }
@@ -679,7 +683,9 @@
 .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tree-loading { margin-left: auto; color: var(--muted-foreground); font-size: 11px; }
 .tree-badge { margin-left: auto; font-size: 10.5px; font-weight: 700; padding: 0 3px; flex-shrink: 0; }
-.tree-dirty-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
+.tree-dirty-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.tree-dirty-count { font-size: 10px; font-weight: 700; }
+.tree-dirty-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
 .dot-ok { background: var(--ok); }
 .dot-warn { background: var(--warn); }
 .dot-danger { background: var(--destructive); }

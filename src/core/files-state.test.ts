@@ -6,9 +6,11 @@ import {
   clampTreeWidth,
   classifyTreeItemIcon,
   filterSiblingEntries,
+  mergeProjectUiState,
   parseCsv,
   pickInitialFile,
   prepareTextPreview,
+  readProjectUiState,
   TREE_MAX_WIDTH,
   TREE_MIN_WIDTH,
 } from "./files-state.ts";
@@ -96,5 +98,20 @@ describe("files-state 纯逻辑", () => {
     assert.deepEqual(parsed.rows, [["a,b", 'say "hi"'], ["c", "d"]]);
     assert.equal(parsed.totalRows, 3);
     assert.equal(parsed.truncated, true);
+  });
+
+  it("readProjectUiState 与 mergeProjectUiState 逐项校验按项目 UI 状态并裁剪树宽", () => {
+    assert.deepEqual(readProjectUiState(null, "p1"), {});
+    const merged = mergeProjectUiState(
+      { p1: { treeWidth: 999, treeOpen: false, expanded: ["src", 123, ""], lastFile: "README.md" } },
+      "p1",
+      { lastFile: "src/a.ts" },
+    );
+    assert.deepEqual(readProjectUiState(merged, "p1"), {
+      treeWidth: TREE_MAX_WIDTH,
+      treeOpen: false,
+      expanded: ["src"],
+      lastFile: "src/a.ts",
+    });
   });
 });

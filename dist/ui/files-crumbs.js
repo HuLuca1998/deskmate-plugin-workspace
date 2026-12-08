@@ -1,6 +1,7 @@
 import { clampPopoverLeft, filterSiblingEntries } from "../core/files-state.js";
 import { buildBreadcrumbs, isPreviewImage } from "../core/format.js";
 import { el, icon } from "./icons.js";
+import { dismissPopover } from "./project-bar.js";
 /**
  * 顶部面包屑路径导航与同级快速跳转弹层控制器。
  */
@@ -25,15 +26,19 @@ export class BreadcrumbController {
     get isOpen() {
         return this.openPopover !== null;
     }
-    close() {
+    close(immediate = false) {
         this.popSeq++;
         if (this.openPopover) {
-            this.openPopover.remove();
+            const pop = this.openPopover;
             this.openPopover = null;
+            if (immediate)
+                pop.remove();
+            else
+                dismissPopover(pop);
         }
     }
     dispose() {
-        this.close();
+        this.close(true);
         document.removeEventListener("click", this.onDocClick);
     }
     rerender() {

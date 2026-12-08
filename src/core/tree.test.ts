@@ -175,6 +175,29 @@ describe("FileTreeStore 懒展开与扁平化", () => {
     assert.deepEqual(collapsed.rows.map((r) => r.path), ["src", "README.md"]);
     assert.equal(collapsed.rows[1], readmeRef);
   });
+
+  it("紧凑目录链将单子目录连成 src/plugins，并给折叠目录带改动计数", () => {
+    const store = new FileTreeStore();
+    store.setListing("", { truncated: false, entries: [{ name: "src", kind: "dir" }] });
+    store.setListing("src", { truncated: false, entries: [{ name: "plugins", kind: "dir" }] });
+    store.setListing("src/plugins", { truncated: false, entries: [{ name: "api.ts", kind: "file" }] });
+    store.toggleDir("src");
+    store.toggleDir("src/plugins");
+
+    const dirtyDirs = new Map<string, "warn">([["src", "warn"], ["src/plugins", "warn"]]);
+    const dirtyDirCounts = new Map<string, number>([["src", 2], ["src/plugins", 2]]);
+    const rows = store.flatten({ dirtyDirs, dirtyDirCounts, showIgnored: false, showHidden: true });
+    assert.deepEqual(rows.map((r) => [r.path, r.name, r.depth]), [
+      ["src/plugins", "src/plugins", 0],
+      ["src/plugins/api.ts", "api.ts", 1],
+    ]);
+
+    const collapsed = store.toggleDirInRows(rows, "src/plugins", { dirtyDirs, dirtyDirCounts, showIgnored: false, showHidden: true });
+    assert.equal(collapsed.expanded, false);
+    assert.equal(collapsed.rows.length, 1);
+    assert.equal(collapsed.rows[0]?.path, "src");
+    assert.equal(collapsed.rows[0]?.dirtyCount, 2);
+  });
 });
 
 describe("FileTreeStore 缓存失效规划", () => {

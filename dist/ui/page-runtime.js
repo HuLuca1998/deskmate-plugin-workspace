@@ -235,6 +235,7 @@ export class WorkspacePageHost {
         this.offVis();
         this.stopWatch();
         this.clearView();
+        this.projCtrl.dispose();
         document.removeEventListener("selectionchange", this.onSelection);
         window.removeEventListener("pagehide", this.onPageHide);
     }

@@ -5,6 +5,39 @@ export const TREE_MIN_WIDTH = 180;
 export const TREE_MAX_WIDTH = 360;
 export const TREE_DEFAULT_WIDTH = 240;
 export const SIBLING_MENU_LIMIT = 120;
+export const PROJECT_UI_STATE_KEY = "workspaceUiState";
+/** 校验 ctx.data 读出的按项目 UI 记忆（硬规矩 4：存盘数据当 unknown 逐项检查）。 */
+export function readProjectUiState(raw, projectId) {
+    if (!raw || typeof raw !== "object")
+        return {};
+    const entry = raw[projectId];
+    if (!entry || typeof entry !== "object")
+        return {};
+    const o = entry;
+    const out = {};
+    if (typeof o.treeWidth === "number" && Number.isFinite(o.treeWidth)) {
+        out.treeWidth = clampTreeWidth(o.treeWidth, 0);
+    }
+    if (typeof o.treeOpen === "boolean")
+        out.treeOpen = o.treeOpen;
+    if (Array.isArray(o.expanded)) {
+        out.expanded = o.expanded.filter((x) => typeof x === "string" && x.length > 0).slice(0, 200);
+    }
+    if (typeof o.lastFile === "string" && o.lastFile.length > 0)
+        out.lastFile = o.lastFile;
+    return out;
+}
+export function mergeProjectUiState(raw, projectId, patch) {
+    const base = {};
+    if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+            if (v && typeof v === "object")
+                base[k] = readProjectUiState({ [k]: v }, k);
+        }
+    }
+    base[projectId] = { ...base[projectId], ...patch };
+    return base;
+}
 /** 根据拖拽水平偏移（树在右侧，向左拖变宽）裁剪文件树面板宽度至 [180, 360]。 */
 export function clampTreeWidth(startWidth, deltaX) {
     return Math.max(TREE_MIN_WIDTH, Math.min(TREE_MAX_WIDTH, startWidth + deltaX));

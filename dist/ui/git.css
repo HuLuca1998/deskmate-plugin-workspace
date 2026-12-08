@@ -106,6 +106,7 @@
 }
 .seg-btn:hover { color: var(--foreground); }
 .seg-btn:active { transform: scale(0.96); }
+.seg-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .seg-btn.is-active {
   background: var(--card);
   color: var(--foreground);
@@ -284,6 +285,7 @@
 }
 .change-row:hover { background: var(--secondary); }
 .change-row:active { transform: scale(0.99); }
+.change-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .change-row.is-active { background: var(--primary-soft); }
 .change-row.is-conflict { background: color-mix(in srgb, var(--danger-soft) 55%, transparent); }
 .change-row.is-conflict.is-active { background: var(--danger-soft); }
@@ -325,6 +327,7 @@
   text-align: left;
 }
 .commit-row:hover { background: var(--secondary); }
+.commit-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .commit-row.is-active { background: var(--primary-soft); }
 .commit-dot-col { width: 14px; padding-top: 4px; display: grid; place-items: center; flex-shrink: 0; }
 .commit-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--primary); }

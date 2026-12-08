@@ -1,8 +1,4 @@
-import {
-  clampTreeWidth,
-  classifyTreeItemIcon,
-  TREE_DEFAULT_WIDTH,
-} from "../core/files-state.ts";
+import { clampTreeWidth, classifyTreeItemIcon, TREE_DEFAULT_WIDTH } from "../core/files-state.ts";
 import type { FlatTreeRow } from "../core/tree.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { VirtualList } from "./virtual-list.ts";
@@ -16,11 +12,13 @@ export interface TreePaneCallbacks {
   onDismissDrawer: () => void;
   onToggleDir: (dirPath: string) => void;
   onSelectFile: (filePath: string) => void;
+  onWidthCommit?: (width: number) => void;
   onUserInteract: () => void;
 }
 
 /**
- * 右侧文件树面板：顶部筛选、固定 26px 行高虚拟滚动树、跟随行柔闪、窄屏滑出抽屉与拖拽调宽分隔条。
+ * 右侧文件树面板：顶部防抖筛选、26px 虚拟树（键盘方向键导航 + aria-level/selected）、
+ * 跟随行柔闪、窄屏 inert 抽屉与指针捕获调宽分隔条。
  */
 export class FilesTreePane {
   readonly resizerEl: HTMLElement;
@@ -34,6 +32,7 @@ export class FilesTreePane {
   private readonly vlist: VirtualList<FlatTreeRow>;
   private readonly callbacks: TreePaneCallbacks;
 
+  private rows: readonly FlatTreeRow[] = [];
   private selectedPath: string | null = null;
   private flashedPath: string | null = null;
   private flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -66,19 +65,12 @@ export class FilesTreePane {
     this.filterInput.setAttribute("aria-label", "筛选已展开的文件与目录");
     this.filterInput.addEventListener("input", () => {
       if (this.filterTimer !== null) clearTimeout(this.filterTimer);
-      this.filterTimer = setTimeout(() => {
-        this.filterTimer = null;
-        callbacks.onFilterChange(this.filterInput.value);
-      }, 100);
+      this.filterTimer = setTimeout(() => { this.filterTimer = null; callbacks.onFilterChange(this.filterInput.value); }, 100);
     });
     filterBox.appendChild(this.filterInput);
 
-    this.ignoredBtn = iconButton("eye-off", "显示或隐藏被 Git 忽略的文件", () => {
-      callbacks.onToggleIgnored();
-    });
-    const collapseAllBtn = iconButton("collapse-all", "全部折叠目录", () => {
-      callbacks.onCollapseAll();
-    });
+    this.ignoredBtn = iconButton("eye-off", "显示或隐藏被 Git 忽略的文件", () => callbacks.onToggleIgnored());
+    const collapseAllBtn = iconButton("collapse-all", "全部折叠目录", () => callbacks.onCollapseAll());
     treeHead.append(filterBox, this.ignoredBtn, collapseAllBtn);
 
     this.listEl = el("div", "tree-list");
@@ -90,18 +82,11 @@ export class FilesTreePane {
     this.paneEl.addEventListener("pointerdown", markUser, { passive: true });
     this.paneEl.addEventListener("wheel", markUser, { passive: true });
     this.paneEl.addEventListener("keydown", markUser);
-    this.listEl.addEventListener(
-      "scroll",
-      () => {
-        if (performance.now() > this.progScrollUntil) markUser();
-      },
-      { passive: true },
-    );
+    this.listEl.addEventListener("scroll", () => { if (performance.now() > this.progScrollUntil) markUser(); }, { passive: true });
+    this.listEl.addEventListener("keydown", (ev) => this.handleTreeKeyDown(ev));
 
     this.vlist = new VirtualList<FlatTreeRow>({
-      container: this.listEl,
-      rowHeight: TREE_ROW_HEIGHT,
-      overscan: 4,
+      container: this.listEl, rowHeight: TREE_ROW_HEIGHT, overscan: 4,
       renderRow: (row) => this.renderRow(row),
       onClick: (row) => {
         if (row.kind === "notice") return;
@@ -109,21 +94,21 @@ export class FilesTreePane {
         else this.callbacks.onSelectFile(row.path);
       },
     });
-
     this.bindResizeDrag();
   }
 
-  renderRows(
-    rows: readonly FlatTreeRow[],
-    selectedPath: string | null,
-    totalChanges: number,
-    preserveScroll: boolean,
-  ): void {
+  getTreeWidth(): number { return this.treeWidth; }
+  setTreeWidth(width: number): void {
+    this.treeWidth = clampTreeWidth(width, 0);
+    if (this.canResize) this.paneEl.style.width = `${this.treeWidth}px`;
+  }
+
+  renderRows(rows: readonly FlatTreeRow[], selectedPath: string | null, totalChanges: number, preserveScroll: boolean): void {
+    this.rows = rows;
     this.selectedPath = selectedPath;
     this.progScrollUntil = performance.now() + 120;
     this.vlist.setItems(rows, preserveScroll);
-    const changedHint = totalChanges > 0 ? ` · ${totalChanges} 处改动` : "";
-    this.footEl.textContent = `${rows.length.toLocaleString()} 项${changedHint}`;
+    this.footEl.textContent = `${rows.length.toLocaleString()} 项${totalChanges > 0 ? ` · ${totalChanges} 处改动` : ""}`;
   }
 
   scrollToIndex(index: number): void {
@@ -131,7 +116,6 @@ export class FilesTreePane {
     this.vlist.scrollToIndex(index);
   }
 
-  /** 仅原地切换选中行的 class 与 aria-selected，不重新扁平化也不重建节点。 */
   setSelectedPath(selectedPath: string | null): void {
     if (this.selectedPath === selectedPath) return;
     this.selectedPath = selectedPath;
@@ -143,30 +127,19 @@ export class FilesTreePane {
     });
   }
 
-  /** 被「跟随」切过去的文件在文件树里柔闪一次（减少动态效果时退为静态强调点）。 */
   flashPath(relPath: string): void {
-    if (this.flashTimer !== null) {
-      clearTimeout(this.flashTimer);
-      this.flashTimer = null;
-    }
+    if (this.flashTimer !== null) { clearTimeout(this.flashTimer); this.flashTimer = null; }
     this.flashedPath = relPath;
-    this.vlist.patchMounted((node, row) => {
-      node.classList.toggle("is-follow-flash", row.path === relPath);
-    });
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (!reduced) {
+    this.vlist.patchMounted((node, row) => node.classList.toggle("is-follow-flash", row.path === relPath));
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       this.flashTimer = setTimeout(() => {
-        this.flashTimer = null;
-        this.flashedPath = null;
+        this.flashTimer = null; this.flashedPath = null;
         this.vlist.patchMounted((node) => node.classList.remove("is-follow-flash"));
       }, 620);
     }
   }
 
-  mountedRowCount(): number {
-    return this.vlist.mountedRowCount();
-  }
-
+  mountedRowCount(): number { return this.vlist.mountedRowCount(); }
   clearFilter(): void {
     if (this.filterTimer !== null) { clearTimeout(this.filterTimer); this.filterTimer = null; }
     this.filterInput.value = "";
@@ -175,11 +148,8 @@ export class FilesTreePane {
   syncIgnoredButton(showIgnored: boolean): void {
     this.ignoredBtn.classList.toggle("is-on", showIgnored);
     this.ignoredBtn.replaceChildren(icon(showIgnored ? "eye" : "eye-off"));
-    const label = showIgnored
-      ? "当前显示被 Git 忽略的文件（点击隐藏）"
-      : "当前隐藏被 Git 忽略的文件（点击显示）";
-    this.ignoredBtn.title = label;
-    this.ignoredBtn.setAttribute("aria-label", label);
+    const label = showIgnored ? "当前显示被 Git 忽略的文件（点击隐藏）" : "当前隐藏被 Git 忽略的文件（点击显示）";
+    this.ignoredBtn.title = label; this.ignoredBtn.setAttribute("aria-label", label);
   }
 
   syncLayout(isNarrow: boolean, treeOpenWide: boolean, drawerOpen: boolean): void {
@@ -187,6 +157,7 @@ export class FilesTreePane {
     this.paneEl.classList.toggle("is-hidden", !isNarrow && !treeOpenWide);
     this.paneEl.classList.toggle("is-drawer-open", isNarrow && drawerOpen);
     this.scrimEl.classList.toggle("is-open", isNarrow && drawerOpen);
+    this.paneEl.inert = isNarrow ? !drawerOpen : !treeOpenWide;
     this.resizerEl.hidden = !this.canResize;
     this.paneEl.style.width = isNarrow ? "" : `${this.treeWidth}px`;
   }
@@ -195,6 +166,45 @@ export class FilesTreePane {
     if (this.flashTimer !== null) clearTimeout(this.flashTimer);
     if (this.filterTimer !== null) clearTimeout(this.filterTimer);
     this.vlist.dispose();
+  }
+
+  private focusRowAt(index: number): void {
+    if (index < 0 || index >= this.rows.length) return;
+    this.scrollToIndex(index);
+    this.vlist.getMountedNode(index)?.focus();
+  }
+
+  private handleTreeKeyDown(ev: KeyboardEvent): void {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>("[data-vidx]") : null;
+    if (!active || !this.listEl.contains(active)) return;
+    const idx = Number(active.dataset.vidx);
+    const cur = Number.isInteger(idx) ? this.rows[idx] : undefined;
+    if (!cur) return;
+
+    const findStep = (start: number, delta: number) => {
+      for (let i = start + delta; i >= 0 && i < this.rows.length; i += delta) {
+        if (this.rows[i]?.kind !== "notice") return i;
+      }
+      return -1;
+    };
+
+    if (ev.key === "ArrowDown") { ev.preventDefault(); this.focusRowAt(findStep(idx, 1)); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); this.focusRowAt(findStep(idx, -1)); }
+    else if (ev.key === "Home") { ev.preventDefault(); this.focusRowAt(findStep(-1, 1)); }
+    else if (ev.key === "End") { ev.preventDefault(); this.focusRowAt(findStep(this.rows.length, -1)); }
+    else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      if (cur.kind === "dir" && !cur.expanded) this.callbacks.onToggleDir(cur.path);
+      else if (cur.kind === "dir" && cur.expanded) this.focusRowAt(findStep(idx, 1));
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      if (cur.kind === "dir" && cur.expanded) this.callbacks.onToggleDir(cur.path);
+      else {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (this.rows[i]!.depth < cur.depth) { this.focusRowAt(i); break; }
+        }
+      }
+    }
   }
 
   private bindResizeDrag(): void {
@@ -208,14 +218,13 @@ export class FilesTreePane {
       draggingId = null;
       this.resizerEl.classList.remove("is-dragging");
       document.body.classList.remove("is-resizing");
+      this.callbacks.onWidthCommit?.(this.treeWidth);
     };
 
     this.resizerEl.addEventListener("pointerdown", (startEv) => {
       if (!this.canResize) return;
       startEv.preventDefault();
-      draggingId = startEv.pointerId;
-      startX = startEv.clientX;
-      startW = this.treeWidth;
+      draggingId = startEv.pointerId; startX = startEv.clientX; startW = this.treeWidth;
       try { this.resizerEl.setPointerCapture(startEv.pointerId); } catch { /* 降级 */ }
       this.resizerEl.classList.add("is-dragging");
       document.body.classList.add("is-resizing");
@@ -238,12 +247,15 @@ export class FilesTreePane {
       return notice;
     }
 
+    const sel = row.path === this.selectedPath;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tree-row";
     btn.setAttribute("role", "treeitem");
+    btn.setAttribute("aria-level", String(row.depth + 1));
+    btn.setAttribute("aria-selected", String(sel));
     if (row.kind === "dir") btn.setAttribute("aria-expanded", String(row.expanded));
-    if (row.path === this.selectedPath) btn.classList.add("is-selected");
+    if (sel) btn.classList.add("is-selected");
     if (row.path === this.flashedPath) btn.classList.add("is-follow-flash");
     if (row.ignored) btn.classList.add("is-ignored");
     if (row.gitTone) btn.classList.add(`tone-${row.gitTone}`);
@@ -258,21 +270,19 @@ export class FilesTreePane {
       btn.appendChild(el("span", "tree-chev-pad"));
     }
 
-    btn.appendChild(
-      icon(classifyTreeItemIcon(row), `ic-sm tree-ic${row.kind === "dir" ? " is-dir" : ""}`),
-    );
-    btn.appendChild(el("span", "tree-name", row.name));
+    btn.append(icon(classifyTreeItemIcon(row), `ic-sm tree-ic${row.kind === "dir" ? " is-dir" : ""}`), el("span", "tree-name", row.name));
 
     if (row.loading) {
       btn.appendChild(el("span", "tree-loading", "…"));
     } else if (row.gitBadge && !row.ignored) {
       btn.appendChild(el("span", `tree-badge mono tone-${row.gitTone ?? "warn"}`, row.gitBadge));
     } else if (row.dirtyDot) {
-      const dot = el("span", `tree-dirty-dot dot-${row.dirtyDot}`);
-      dot.title = "此目录内有未提交改动";
-      btn.appendChild(dot);
+      const meta = el("span", "tree-dirty-meta");
+      if (row.dirtyCount && row.dirtyCount > 0) meta.appendChild(el("span", `tree-dirty-count mono tone-${row.dirtyDot}`, String(row.dirtyCount)));
+      meta.appendChild(el("span", `tree-dirty-dot dot-${row.dirtyDot}`));
+      meta.title = `此目录内有 ${row.dirtyCount ?? 1} 处未提交改动`;
+      btn.appendChild(meta);
     }
-
     return btn;
   }
 }

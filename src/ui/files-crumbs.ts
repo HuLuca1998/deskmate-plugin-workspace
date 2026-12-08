@@ -2,6 +2,7 @@ import { clampPopoverLeft, filterSiblingEntries } from "../core/files-state.ts";
 import { buildBreadcrumbs, isPreviewImage } from "../core/format.ts";
 import type { WorkspaceListing } from "../sdk/deskmate.ts";
 import { el, icon } from "./icons.ts";
+import { dismissPopover } from "./project-bar.ts";
 
 export interface BreadcrumbCallbacks {
   getListing: (dir: string) => Promise<WorkspaceListing | undefined>;
@@ -37,16 +38,18 @@ export class BreadcrumbController {
     return this.openPopover !== null;
   }
 
-  close(): void {
+  close(immediate = false): void {
     this.popSeq++;
     if (this.openPopover) {
-      this.openPopover.remove();
+      const pop = this.openPopover;
       this.openPopover = null;
+      if (immediate) pop.remove();
+      else dismissPopover(pop);
     }
   }
 
   dispose(): void {
-    this.close();
+    this.close(true);
     document.removeEventListener("click", this.onDocClick);
   }
 

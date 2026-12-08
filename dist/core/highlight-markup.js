@@ -1,11 +1,20 @@
-/**
- * 标记语言、样式表与配置类格式（Markdown / YAML / TOML / HTML / CSS / JSON）单行词法切分器。
- */
+/** 标记语言、样式表与配置类格式（Markdown / YAML / TOML / HTML / CSS / JSON）单行词法切分器。 */
 import { pushToken } from "./highlight-lang.js";
+/** 共用块注释消费辅助：命中返回新下标，未命中返回 -1。 */
+export function consumeBlockComment(line, i, out, open, close, inside) {
+    if (!inside && !line.startsWith(open, i))
+        return null;
+    const end = line.indexOf(close, inside ? i : i + open.length);
+    if (end < 0) {
+        pushToken(out, "com", line.slice(i));
+        return { next: line.length, closed: false };
+    }
+    pushToken(out, "com", line.slice(i, end + close.length));
+    return { next: end + close.length, closed: true };
+}
 export function tokenizeMarkdownInline(line) {
     const out = [];
-    let i = 0;
-    while (i < line.length) {
+    for (let i = 0; i < line.length;) {
         if (line[i] === "`") {
             const end = line.indexOf("`", i + 1);
             if (end > i) {
@@ -22,14 +31,12 @@ export function tokenizeMarkdownInline(line) {
                 continue;
             }
         }
-        pushToken(out, "plain", line[i] ?? "");
-        i++;
+        pushToken(out, "plain", line[i++] ?? "");
     }
     return out;
 }
 export function tokenizeConfigLine(line) {
-    const trimmed = line.trimStart();
-    if (trimmed.startsWith("#"))
+    if (line.trimStart().startsWith("#"))
         return [{ type: "com", text: line }];
     if (/^\s*\[.+\]\s*$/.test(line))
         return [{ type: "kw", text: line }];
@@ -40,78 +47,49 @@ export function tokenizeConfigLine(line) {
     pushToken(out, "plain", m[1] ?? "");
     pushToken(out, "prop", m[2] ?? "");
     pushToken(out, "op", m[3] ?? "");
-    const rest = m[4] ?? "";
-    if (/^(true|false|null)$/i.test(rest.trim()))
-        pushToken(out, "kw", rest);
-    else if (/^-?\d+(?:\.\d+)?$/.test(rest.trim()))
-        pushToken(out, "num", rest);
-    else if (/^["']/.test(rest.trim()))
-        pushToken(out, "str", rest);
-    else
-        pushToken(out, "plain", rest);
+    const rest = m[4] ?? "", t = rest.trim();
+    pushToken(out, /^(true|false|null)$/i.test(t) ? "kw" : /^-?\d+(?:\.\d+)?$/.test(t) ? "num" : /^["']/.test(t) ? "str" : "plain", rest);
     return out;
 }
 export function tokenizeHtmlLine(line, startState) {
     const out = [];
-    let i = 0;
-    let inComment = startState === 1;
+    let i = 0, inCom = startState === 1;
     while (i < line.length) {
-        if (inComment) {
-            const end = line.indexOf("-->", i);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 3));
-            i = end + 3;
-            inComment = false;
-            continue;
-        }
-        if (line.startsWith("<!--", i)) {
-            inComment = true;
-            const end = line.indexOf("-->", i + 4);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 3));
-            i = end + 3;
-            inComment = false;
+        const bc = consumeBlockComment(line, i, out, "<!--", "-->", inCom);
+        if (bc) {
+            i = bc.next;
+            inCom = !bc.closed;
             continue;
         }
         if (line[i] === "<") {
             const close = line.indexOf(">", i);
             const chunk = close < 0 ? line.slice(i) : line.slice(i, close + 1);
-            const tagMatch = /^(<\/?[A-Za-z0-9:_-]+)([\s\S]*?)(\/?>?)$/.exec(chunk);
-            if (tagMatch) {
-                pushToken(out, "tag", tagMatch[1] ?? "");
-                const attrs = tagMatch[2] ?? "";
-                let a = 0;
-                while (a < attrs.length) {
-                    const quote = attrs[a];
-                    if (quote === "\"" || quote === "'") {
-                        const endQ = attrs.indexOf(quote, a + 1);
+            const tm = /^(<\/?[A-Za-z0-9:_-]+)([\s\S]*?)(\/?>?)$/.exec(chunk);
+            if (tm) {
+                pushToken(out, "tag", tm[1] ?? "");
+                const attrs = tm[2] ?? "";
+                for (let a = 0; a < attrs.length;) {
+                    const q = attrs[a];
+                    if (q === "\"" || q === "'") {
+                        const endQ = attrs.indexOf(q, a + 1);
                         const slice = endQ < 0 ? attrs.slice(a) : attrs.slice(a, endQ + 1);
                         pushToken(out, "str", slice);
                         a += slice.length;
                     }
-                    else if (/[A-Za-z_-]/.test(attrs[a] ?? "")) {
+                    else if (/[A-Za-z_-]/.test(q ?? "")) {
                         let b = a + 1;
                         while (b < attrs.length && /[A-Za-z0-9:_-]/.test(attrs[b] ?? ""))
                             b++;
                         pushToken(out, "prop", attrs.slice(a, b));
                         a = b;
                     }
-                    else {
-                        pushToken(out, "op", attrs[a] ?? "");
-                        a++;
-                    }
+                    else
+                        pushToken(out, "op", attrs[a++] ?? "");
                 }
-                pushToken(out, "tag", tagMatch[3] ?? "");
+                pushToken(out, "tag", tm[3] ?? "");
             }
-            else {
+            else
                 pushToken(out, "tag", chunk);
-            }
             i += chunk.length;
             continue;
         }
@@ -124,28 +102,12 @@ export function tokenizeHtmlLine(line, startState) {
 }
 export function tokenizeCssLine(line, startState) {
     const out = [];
-    let i = 0;
-    let inBlock = startState === 1;
+    let i = 0, inBlock = startState === 1;
     while (i < line.length) {
-        if (inBlock) {
-            const end = line.indexOf("*/", i);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 2));
-            i = end + 2;
-            inBlock = false;
-            continue;
-        }
-        if (line.startsWith("/*", i)) {
-            const end = line.indexOf("*/", i + 2);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 2));
-            i = end + 2;
+        const bc = consumeBlockComment(line, i, out, "/*", "*/", inBlock);
+        if (bc) {
+            i = bc.next;
+            inBlock = !bc.closed;
             continue;
         }
         const ch = line[i] ?? "";
@@ -177,14 +139,8 @@ export function tokenizeCssLine(line, startState) {
             let j = i + 1;
             while (j < line.length && /[A-Za-z0-9_-]/.test(line[j] ?? ""))
                 j++;
-            const word = line.slice(i, j);
-            const nextNonWs = line.slice(j).trimStart()[0];
-            if (nextNonWs === ":")
-                pushToken(out, "prop", word);
-            else if (nextNonWs === "(")
-                pushToken(out, "fn", word);
-            else
-                pushToken(out, "plain", word);
+            const next = line.slice(j).trimStart()[0];
+            pushToken(out, next === ":" ? "prop" : next === "(" ? "fn" : "plain", line.slice(i, j));
             i = j;
             continue;
         }
@@ -195,52 +151,32 @@ export function tokenizeCssLine(line, startState) {
 }
 export function tokenizeJsonLine(line, startState) {
     const out = [];
-    let i = 0;
-    let inBlock = startState === 1;
+    let i = 0, inBlock = startState === 1;
     while (i < line.length) {
-        if (inBlock) {
-            const end = line.indexOf("*/", i);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 2));
-            i = end + 2;
-            inBlock = false;
+        const bc = consumeBlockComment(line, i, out, "/*", "*/", inBlock);
+        if (bc) {
+            i = bc.next;
+            inBlock = !bc.closed;
             continue;
         }
         if (line.startsWith("//", i)) {
             pushToken(out, "com", line.slice(i));
             break;
         }
-        if (line.startsWith("/*", i)) {
-            const end = line.indexOf("*/", i + 2);
-            if (end < 0) {
-                pushToken(out, "com", line.slice(i));
-                break;
-            }
-            pushToken(out, "com", line.slice(i, end + 2));
-            i = end + 2;
-            continue;
-        }
         const ch = line[i] ?? "";
         if (ch === "\"") {
             let j = i + 1;
             while (j < line.length && line[j] !== "\"")
                 j += line[j] === "\\" ? 2 : 1;
-            const str = line.slice(i, Math.min(line.length, j + 1));
-            const after = line.slice(j + 1).trimStart();
-            pushToken(out, after.startsWith(":") ? "prop" : "str", str);
+            pushToken(out, line.slice(j + 1).trimStart().startsWith(":") ? "prop" : "str", line.slice(i, Math.min(line.length, j + 1)));
             i = j + 1;
             continue;
         }
-        if (/[0-9-]/.test(ch) && /^-?\d/.test(line.slice(i))) {
-            const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(line.slice(i));
-            if (m) {
-                pushToken(out, "num", m[0]);
-                i += m[0].length;
-                continue;
-            }
+        const num = /[0-9-]/.test(ch) ? /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(line.slice(i)) : null;
+        if (num) {
+            pushToken(out, "num", num[0]);
+            i += num[0].length;
+            continue;
         }
         const kw = /^(?:true|false|null)\b/.exec(line.slice(i));
         if (kw) {
