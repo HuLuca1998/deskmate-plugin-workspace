@@ -1,6 +1,6 @@
 import { pickInitialFile } from "../core/files-state.ts";
 import { normalizeRelPath } from "../core/format.ts";
-import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
+import { classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import {
   ancestorDirs, FOLLOW_ENABLED_KEY, followVisualMode, nearestExistingDir,
@@ -9,7 +9,7 @@ import {
 } from "../core/open-follow.ts";
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { FileTreeStore, type FlatTreeRow, type GitIgnoreRule, parseGitIgnore } from "../core/tree.ts";
-import { connect, isNotGrantedError, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
+import { connect, isNotFoundError, isNotGrantedError, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { BreadcrumbController } from "./files-crumbs.ts";
 import { fetchPreviewState, FilesPreviewView, type MarkdownViewMode, type PreviewState } from "./files-preview.ts";
 import { FilesTreePane } from "./files-tree-pane.ts";
@@ -33,6 +33,9 @@ let mdMode: MarkdownViewMode = "rendered";
 let followState: FollowState = { enabled: true, paused: false };
 let flatRows: FlatTreeRow[] = [];
 let previewToken = 0;
+let previewAbort: AbortController | null = null;
+let lastSharedStatusProject = "";
+let lastSharedStatusAt = 0;
 
 const treeStore = new FileTreeStore();
 const app = el("div", "app-shell");
@@ -131,10 +134,6 @@ const host = new WorkspacePageHost({
     }
   },
   onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
-  onVisibleRefresh: (projectId) => void handleInvalidation(projectId, {
-    project: projectId, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
-    dirsOnly: false, git: { worktree: true, shared: true }, resyncRequired: true,
-  }),
   readView: () => {
     if (host.mode !== "ready" || !host.currentProject) return null;
     const lines = previewView.getVisibleLines();
@@ -285,15 +284,26 @@ function rebuildTreeRows(preserveScroll: boolean): void {
 }
 
 async function fetchDir(projectId: string, dir: string): Promise<boolean> {
-  treeStore.setLoading(dir, true); rebuildTreeRows(true);
+  const hadListing = treeStore.hasListing(dir);
+  if (!hadListing) {
+    treeStore.setLoading(dir, true);
+    rebuildTreeRows(true);
+  }
   try {
     const listing = await ctx.workspace.list(projectId, dir);
     if (projectId !== host.currentProject) return false;
-    treeStore.setListing(dir, listing); rebuildTreeRows(true); return true;
+    treeStore.setListing(dir, listing);
+    rebuildTreeRows(true);
+    return true;
   } catch (err) {
-    treeStore.setLoading(dir, false);
+    if (!hadListing) treeStore.setLoading(dir, false);
     if (isNotGrantedError(err)) { host.showUnauthorized(projectId); return false; }
-    rebuildTreeRows(true); return false;
+    if (dir && isNotFoundError(err)) {
+      treeStore.expanded.delete(dir);
+      treeStore.listings.delete(dir);
+    }
+    rebuildTreeRows(true);
+    return false;
   }
 }
 
@@ -341,12 +351,15 @@ async function openFile(relPath: string, opts: { preserveScroll: boolean; line?:
   const projectId = host.currentProject;
   if (!projectId) return false;
   const token = ++previewToken;
+  previewAbort?.abort();
+  const ctrl = new AbortController();
+  previewAbort = ctrl;
   const savedScrollTop = opts.preserveScroll ? previewView.getScrollTop() : 0;
   treeStore.selectedPath = relPath;
   treePane.setSelectedPath(relPath);
 
-  const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll);
-  if (token !== previewToken || projectId !== host.currentProject) return false;
+  const res = await fetchPreviewState(ctx, projectId, relPath, opts.preserveScroll, ctrl.signal);
+  if (ctrl.signal.aborted || token !== previewToken || projectId !== host.currentProject || res.status === "aborted") return false;
   if (res.status === "unauthorized") { host.showUnauthorized(projectId); return false; }
 
   currentPreview = res.state ?? null;
@@ -374,14 +387,27 @@ async function handleInvalidation(projectId: string, notice: WorkspaceInvalidati
 }
 
 async function refreshGitStatus(projectId: string): Promise<void> {
+  if (lastSharedStatusProject === projectId && Date.now() - lastSharedStatusAt < 400) return;
   try {
     const raw = await ctx.git.status(projectId);
-    if (projectId === host.currentProject) gitStatus = classifyGitStatus(raw);
+    if (projectId === host.currentProject) {
+      gitStatus = classifyGitStatus(raw);
+      void ctx.broadcast(GIT_STATUS_TOPIC, { project: projectId, status: raw }).catch(() => {});
+    }
   } catch {
     if (projectId === host.currentProject) gitStatus = classifyGitStatus(null);
   }
   rebuildTreeRows(true);
 }
+
+const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
+  const parsed = parseGitStatusMessage(data);
+  if (!parsed || parsed.project !== host.currentProject) return;
+  lastSharedStatusProject = parsed.project;
+  lastSharedStatusAt = Date.now();
+  gitStatus = classifyGitStatus(parsed.status);
+  rebuildTreeRows(true);
+});
 
 ctx.settings.onChange((values) => {
   const prevWrap = settings.wordWrap;
@@ -390,6 +416,8 @@ ctx.settings.onChange((values) => {
   if (prevWrap !== settings.wordWrap) renderCurrentPreview(true, false);
 });
 ctx.onDispose?.(() => {
+  previewAbort?.abort();
+  offGitStatus();
   host.dispose(); document.removeEventListener("keydown", onKeyDown);
   crumbsCtrl.dispose(); treePane.dispose(); previewView.dispose(); stopBreakpoint();
 });

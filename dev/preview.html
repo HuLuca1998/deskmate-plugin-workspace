@@ -185,8 +185,10 @@
       const msgListeners = new Map();
       let pendingBufferedOpen = null;
       let lastBroadcastView = undefined;
-      let pageVisible = true;
+      let pageVisible = params.get("visible") !== "0";
       const visListeners = new Set();
+      const watchListeners = new Map();
+      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0 };
 
       function apiErr(code, message, paramsObj) {
         const err = new Error(message);
@@ -238,6 +240,14 @@
         pageVisible = Boolean(v);
         for (const fn of visListeners) fn(pageVisible);
       };
+      window.__DESKMATE_DEV_NOTIFY__ = (notice) => {
+        const set = watchListeners.get(notice.project);
+        if (set) for (const fn of set) fn(notice);
+      };
+      window.__DESKMATE_DEV_CALLS__ = () => ({ ...callCounts });
+      window.__DESKMATE_DEV_RESET_CALLS__ = () => {
+        for (const k of Object.keys(callCounts)) callCounts[k] = 0;
+      };
 
       function createMockCtx() {
         const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
@@ -283,6 +293,7 @@
             },
             async request(project) { grantedSet.add(project); return true; },
             async list(project, dir) {
+              callCounts.list++;
               ensureGranted(project);
               if (project === "stress-50k") return dir === "" ? getStressEntries() : { entries: [], truncated: false };
               const hit = fixture.listings[dir];
@@ -298,6 +309,7 @@
               });
             },
             async read(project, p) {
+              callCounts.read++;
               ensureGranted(project);
               if (project === "stress-50k") {
                 return { binary: false, size: 160, text: `// 5 万文件压测：${p}\nexport const id = "${p}";\n`, truncated: false };
@@ -313,7 +325,22 @@
               throw apiErr(40408, "err.workspace.notFound", { path: p });
             },
             contentUrl(_project, p) { return fixture.files[p]?.dataUrl || ""; },
-            watch() { return () => {}; },
+            watch(project, fn) {
+              if (!watchListeners.has(project)) watchListeners.set(project, new Set());
+              const set = watchListeners.get(project);
+              set.add(fn);
+              // 对齐真实宿主 sdk-workspace.ts：订上监听后异步发一条初始 resyncRequired
+              if (grantedSet.has(project)) {
+                queueMicrotask(() => {
+                  if (!set.has(fn)) return;
+                  fn({
+                    project, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
+                    dirsOnly: false, git: { worktree: false, shared: false }, resyncRequired: true,
+                  });
+                });
+              }
+              return () => set.delete(fn);
+            },
           },
           git: {
             async repo(project) {
@@ -322,15 +349,17 @@
               return fixture.git.repo;
             },
             async status(project) {
+              callCounts.status++;
               ensureGranted(project);
               return project === "stress-50k" ? { branch: { head: "bench" }, files: [] } : fixture.git.status;
             },
             async log(project, opts = {}) {
+              callCounts.log++;
               ensureGranted(project);
               const skip = opts.skip ?? 0;
-              return fixture.git.log.slice(skip, skip + (opts.limit ?? 30));
+              return fixture.git.log.slice(skip, skip + (opts.limit ?? 50));
             },
-            async refs(project) { ensureGranted(project); return fixture.git.refs; },
+            async refs(project) { callCounts.refs++; ensureGranted(project); return fixture.git.refs; },
             async worktrees(project) { ensureGranted(project); return fixture.git.worktrees; },
             async stashes(project) { ensureGranted(project); return fixture.git.stashes; },
             async numstat(project, opts = {}) {
@@ -338,6 +367,7 @@
               return opts.staged ? fixture.git.stagedNumstat : fixture.git.unstagedNumstat;
             },
             async diff(project, p, opts = {}) {
+              callCounts.diff++;
               ensureGranted(project);
               return fixture.git.diffs[`${opts.staged ? "staged" : "unstaged"}:${p}`] || { patch: "", truncated: false };
             },
@@ -400,7 +430,7 @@
       let loadSeq = 0;
       async function loadPage() {
         const seq = ++loadSeq;
-        themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear();
+        themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear(); watchListeners.clear();
         const pageUrl = new URL(`../dist/ui/${currentPage}.html`, location.href);
         const rawHtml = await fetch(`${pageUrl.href}?t=${Date.now()}`).then((r) => r.text());
         if (seq !== loadSeq) return;

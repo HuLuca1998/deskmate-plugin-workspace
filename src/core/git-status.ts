@@ -247,6 +247,18 @@ export function classifyGitStatus(
   };
 }
 
+export const GIT_STATUS_TOPIC = "git-status";
+
+/** 校验跨页面广播来的 git.status 消息（硬规矩 4：跨进程/跨页数据当 unknown 逐项校验）。 */
+export function parseGitStatusMessage(raw: unknown): { project: string; status: WorkspaceStatus } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.project !== "string" || !o.project || !o.status || typeof o.status !== "object") return null;
+  const st = o.status as Record<string, unknown>;
+  if (!st.branch || typeof st.branch !== "object" || !Array.isArray(st.files)) return null;
+  return { project: o.project, status: st as unknown as WorkspaceStatus };
+}
+
 /** 提炼分支与上游摘要供顶栏展示。 */
 export function summarizeBranch(status: WorkspaceStatus | null | undefined): BranchSummary {
   const b = status?.branch;

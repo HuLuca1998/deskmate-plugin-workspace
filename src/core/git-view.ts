@@ -16,8 +16,15 @@ export interface SelectedDiffTarget {
 }
 
 export interface GitInvalidationPlan {
-  reloadGit: boolean;
+  reloadWorktree: boolean;
+  reloadShared: boolean;
   reloadSelectedDiff: boolean;
+}
+
+export interface GitRefreshFlags {
+  worktree: boolean;
+  shared: boolean;
+  diff: boolean;
 }
 
 export interface PartitionedRefs {
@@ -31,26 +38,92 @@ export interface WorktreeSummary {
 }
 
 /**
- * 收到宿主失效通知时，决定 Git 页面是否要整片重取 Git 数据或仅刷新当前打开的 Diff。
- * 严格按宿主 1.7.0 契约只认 resyncRequired 与 git.worktree / git.shared。
+ * 收到宿主失效通知时，按通知类型做细粒度刷新规划：
+ * - resyncRequired：重取 worktree + shared + 当前 diff；
+ * - git.worktree：只重取 status + numstat（及当前 diff）；
+ * - git.shared：只重取 log + refs + worktrees + stashes；
+ * - 其余仅在当前打开 diff 文件受影响时重取 diff。
  */
 export function planGitInvalidation(
   notice: WorkspaceInvalidation,
   selectedDiffPath: string | null,
 ): GitInvalidationPlan {
-  const reloadGit = Boolean(
-    notice.resyncRequired || notice.git?.worktree || notice.git?.shared,
-  );
-  if (reloadGit) {
-    return { reloadGit: true, reloadSelectedDiff: false };
-  }
   const cleanSelected = selectedDiffPath ? normalizeRelPath(selectedDiffPath) : null;
+  if (notice.resyncRequired) {
+    return { reloadWorktree: true, reloadShared: true, reloadSelectedDiff: Boolean(cleanSelected) };
+  }
+  const reloadWorktree = Boolean(notice.git?.worktree);
+  const reloadShared = Boolean(notice.git?.shared);
   const touched = Boolean(
     cleanSelected &&
-      (notice.dirsOnly ||
+      (reloadWorktree ||
+        notice.dirsOnly ||
         notice.invalidatedFiles.some((f) => normalizeRelPath(f) === cleanSelected)),
   );
-  return { reloadGit: false, reloadSelectedDiff: touched };
+  return { reloadWorktree, reloadShared, reloadSelectedDiff: touched };
+}
+
+/**
+ * 300ms 尾随防抖 + 1000ms 最长必刷 + 单飞调度器：
+ * 合并连续到达的失效标记，运行期间新到的标记并入下一轮，防止并发踩踏与持续写盘饿死。
+ */
+export class GitRefreshCoalescer {
+  private pending: GitRefreshFlags = { worktree: false, shared: false, diff: false };
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
+  private readonly debounceMs: number;
+  private readonly maxWaitMs: number;
+  private readonly run: (flags: GitRefreshFlags) => Promise<void>;
+
+  constructor(
+    run: (flags: GitRefreshFlags) => Promise<void>,
+    opts?: { debounceMs?: number; maxWaitMs?: number },
+  ) {
+    this.run = run;
+    this.debounceMs = opts?.debounceMs ?? 300;
+    this.maxWaitMs = opts?.maxWaitMs ?? 1000;
+  }
+
+  schedule(flags: Partial<GitRefreshFlags>): void {
+    if (flags.worktree) this.pending.worktree = true;
+    if (flags.shared) this.pending.shared = true;
+    if (flags.diff) this.pending.diff = true;
+    if (!this.hasPending() || this.running) return;
+    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => void this.flush(), this.debounceMs);
+    if (this.maxWaitTimer === null) {
+      this.maxWaitTimer = setTimeout(() => void this.flush(), this.maxWaitMs);
+    }
+  }
+
+  cancel(): void {
+    this.clearTimers();
+    this.pending = { worktree: false, shared: false, diff: false };
+  }
+
+  private hasPending(): boolean {
+    return this.pending.worktree || this.pending.shared || this.pending.diff;
+  }
+
+  private clearTimers(): void {
+    if (this.debounceTimer !== null) { clearTimeout(this.debounceTimer); this.debounceTimer = null; }
+    if (this.maxWaitTimer !== null) { clearTimeout(this.maxWaitTimer); this.maxWaitTimer = null; }
+  }
+
+  private async flush(): Promise<void> {
+    this.clearTimers();
+    if (this.running || !this.hasPending()) return;
+    const batch = this.pending;
+    this.pending = { worktree: false, shared: false, diff: false };
+    this.running = true;
+    try {
+      await this.run(batch);
+    } finally {
+      this.running = false;
+      if (this.hasPending()) this.schedule({});
+    }
+  }
 }
 
 /**

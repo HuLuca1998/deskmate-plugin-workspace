@@ -4,12 +4,14 @@ import type { WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { classifyGitStatus } from "./git-status.ts";
 import {
   formatWorktreeSummary,
+  GitRefreshCoalescer,
   hasMoreCommitPages,
   partitionRefs,
   planGitInvalidation,
   resolveSelectedDiffTarget,
   sectionLabel,
   shouldStartWatch,
+  type GitRefreshFlags,
 } from "./git-view.ts";
 
 function makeNotice(overrides: Partial<WorkspaceInvalidation> = {}): WorkspaceInvalidation {
@@ -27,35 +29,65 @@ function makeNotice(overrides: Partial<WorkspaceInvalidation> = {}): WorkspaceIn
 }
 
 describe("git-view 纯逻辑", () => {
-  it("planGitInvalidation 仅依据 resyncRequired、git.worktree/shared 与当前文件路径规划刷新", () => {
+  it("planGitInvalidation 按 resyncRequired、git.worktree/shared 与当前文件路径细粒度规划刷新", () => {
     assert.deepEqual(
       planGitInvalidation(makeNotice({ git: { worktree: true, shared: false } }), "src/a.ts"),
-      { reloadGit: true, reloadSelectedDiff: false },
+      { reloadWorktree: true, reloadShared: false, reloadSelectedDiff: true },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ git: { worktree: false, shared: true } }), null),
-      { reloadGit: true, reloadSelectedDiff: false },
+      { reloadWorktree: false, reloadShared: true, reloadSelectedDiff: false },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ resyncRequired: true }), "src/a.ts"),
-      { reloadGit: true, reloadSelectedDiff: false },
+      { reloadWorktree: true, reloadShared: true, reloadSelectedDiff: true },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ invalidatedFiles: ["/src/a.ts"] }), "src/a.ts"),
-      { reloadGit: false, reloadSelectedDiff: true },
+      { reloadWorktree: false, reloadShared: false, reloadSelectedDiff: true },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ invalidatedFiles: ["src/other.ts"] }), "src/a.ts"),
-      { reloadGit: false, reloadSelectedDiff: false },
+      { reloadWorktree: false, reloadShared: false, reloadSelectedDiff: false },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ dirsOnly: true }), "src/a.ts"),
-      { reloadGit: false, reloadSelectedDiff: true },
+      { reloadWorktree: false, reloadShared: false, reloadSelectedDiff: true },
     );
     assert.deepEqual(
       planGitInvalidation(makeNotice({ dirsOnly: true }), null),
-      { reloadGit: false, reloadSelectedDiff: false },
+      { reloadWorktree: false, reloadShared: false, reloadSelectedDiff: false },
     );
+  });
+
+  it("GitRefreshCoalescer 合并尾随标记并保证单飞，运行中到达的新标记自动续跑一轮", async () => {
+    const runs: GitRefreshFlags[] = [];
+    let releaseFirst!: () => void;
+    let firstStarted = false;
+    const coalescer = new GitRefreshCoalescer(
+      async (flags) => {
+        runs.push({ ...flags });
+        if (!firstStarted) {
+          firstStarted = true;
+          await new Promise<void>((r) => { releaseFirst = r; });
+        }
+      },
+      { debounceMs: 15, maxWaitMs: 60 },
+    );
+    coalescer.schedule({ worktree: true });
+    coalescer.schedule({ diff: true });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(runs.length, 1);
+    assert.deepEqual(runs[0], { worktree: true, shared: false, diff: true });
+
+    // 第一轮尚在执行时到达 shared，不能并发，应在结束后单飞补跑
+    coalescer.schedule({ shared: true });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(runs.length, 1);
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(runs.length, 2);
+    assert.deepEqual(runs[1], { worktree: false, shared: true, diff: false });
   });
 
   it("resolveSelectedDiffTarget 优先保持同路径同分组的旧选中项，否则回退首项", () => {

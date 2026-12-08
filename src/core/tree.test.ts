@@ -232,13 +232,14 @@ describe("FileTreeStore 缓存失效规划", () => {
     assert.equal(plan.reloadGit, false);
   });
 
-  it("resyncRequired 清空全部缓存并要求整片重取已展开目录、当前文件与 Git", () => {
+  it("resyncRequired 保留已展开目录缓存防止闪空，清掉未展开目录缓存，并要求重取已展开目录、当前文件与 Git", () => {
     const store = new FileTreeStore();
     store.setListing("", { truncated: false, entries: [] });
     store.toggleDir("src");
     store.toggleDir("src/ui");
     store.setListing("src", { truncated: false, entries: [] });
     store.setListing("src/ui", { truncated: false, entries: [] });
+    store.setListing("docs", { truncated: false, entries: [] });
 
     const plan = store.planInvalidation(
       {
@@ -257,7 +258,10 @@ describe("FileTreeStore 缓存失效规划", () => {
     assert.deepEqual(plan.reloadDirs, ["", "src", "src/ui"]);
     assert.equal(plan.reloadOpenFile, true);
     assert.equal(plan.reloadGit, true);
-    assert.equal(store.listings.size, 0);
+    assert.equal(store.hasListing(""), true);
+    assert.equal(store.hasListing("src"), true);
+    assert.equal(store.hasListing("src/ui"), true);
+    assert.equal(store.hasListing("docs"), false);
   });
 });
 

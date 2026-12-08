@@ -1,7 +1,7 @@
 import { buildUntrackedDiff, type ParsedDiff, parseUnifiedDiff } from "../core/diff.ts";
 import { shortOid } from "../core/format.ts";
-import { type ClassifiedGitStatus, classifyGitStatus, summarizeBranch } from "../core/git-status.ts";
-import { hasMoreCommitPages, planGitInvalidation, resolveSelectedDiffTarget, type SelectedDiffTarget } from "../core/git-view.ts";
+import { type ClassifiedGitStatus, classifyGitStatus, GIT_STATUS_TOPIC, parseGitStatusMessage, summarizeBranch } from "../core/git-status.ts";
+import { GitRefreshCoalescer, hasMoreCommitPages, planGitInvalidation, resolveSelectedDiffTarget, type SelectedDiffTarget } from "../core/git-view.ts";
 import { findCommitByOid, pickGitDiffForPath } from "../core/open-follow.ts";
 import {
   connect, isNotGitRepoError, isNotGrantedError, type PluginContext,
@@ -42,6 +42,8 @@ let selectedCommit: WorkspaceCommit | null = null;
 let currentParsedDiff: ParsedDiff | null = null;
 let currentDiffTruncated = false;
 let diffToken = 0;
+let lastStagedNumstat: { path: string; origPath?: string; added: number | null; deleted: number | null }[] = [];
+let lastUnstagedNumstat: { path: string; origPath?: string; added: number | null; deleted: number | null }[] = [];
 
 const app = el("div", "app-shell");
 const topbar = el("header", "topbar git-topbar");
@@ -92,8 +94,11 @@ const host = new WorkspacePageHost({
         repoInfo.subdir ? Promise.resolve([]) : ctx.git.stashes(projectId).catch(() => []),
       ]);
       if (host.isStale(token, projectId)) return "other";
+      lastStagedNumstat = stagedStat;
+      lastUnstagedNumstat = unstagedStat;
       classified = classifyGitStatus(statusRes, { stagedNumstat: stagedStat, unstagedNumstat: unstagedStat });
       branchInfo = summarizeBranch(statusRes);
+      void ctx.broadcast(GIT_STATUS_TOPIC, { project: projectId, status: statusRes }).catch(() => {});
       commits = logRes; hasMoreCommits = hasMoreCommitPages(repoInfo.subdir, logRes.length, LOG_PAGE_SIZE);
       refs = refsRes; worktrees = wtRes; stashes = stashRes;
     } catch (err) {
@@ -121,8 +126,8 @@ const host = new WorkspacePageHost({
       await openCommitByOid(ev.target.oid);
     }
   },
-  onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
-  onVisibleRefresh: () => void host.reloadProject(true),
+  onInvalidation: (projectId, notice) => handleInvalidation(projectId, notice),
+  onProjectReset: () => refreshCoalescer.cancel(),
   readView: () => {
     if (host.mode !== "ready" || !host.currentProject) return null;
     const selection = currentSelectionText();
@@ -238,7 +243,7 @@ async function openCommitByOid(oid: string): Promise<void> {
   else detailView.renderCommitMissing(oid, Boolean(repoInfo?.subdir));
 }
 
-async function openDiff(target: SelectedDiffTarget): Promise<void> {
+async function openDiff(target: SelectedDiffTarget, preserveScroll = false): Promise<void> {
   const projectId = host.currentProject;
   if (!projectId) return;
   const token = ++diffToken;
@@ -261,7 +266,7 @@ async function openDiff(target: SelectedDiffTarget): Promise<void> {
       parsed = parseUnifiedDiff(diffRes.patch); truncated = diffRes.truncated;
     }
     currentParsedDiff = parsed; currentDiffTruncated = truncated;
-    detailView.renderDiff(selectedDiff, currentParsedDiff, currentDiffTruncated);
+    detailView.renderDiff(selectedDiff, currentParsedDiff, currentDiffTruncated, same && preserveScroll);
     host.pushViewNow();
   } catch (err) {
     if (token !== diffToken || projectId !== host.currentProject) return;
@@ -283,13 +288,72 @@ async function loadMoreCommits(): Promise<void> {
   finally { loadingMoreCommits = false; if (activeTab === "history") renderLeftContent(); }
 }
 
-async function handleInvalidation(projectId: string, notice: WorkspaceInvalidation): Promise<void> {
+const refreshCoalescer = new GitRefreshCoalescer(async (flags) => {
+  const projectId = host.currentProject;
+  if (!projectId || host.mode !== "ready") return;
+  try {
+    if (flags.worktree) {
+      const [statusRes, stagedStat, unstagedStat] = await Promise.all([
+        ctx.git.status(projectId),
+        ctx.git.numstat(projectId, { staged: true }).catch(() => []),
+        ctx.git.numstat(projectId, { staged: false }).catch(() => []),
+      ]);
+      if (projectId !== host.currentProject) return;
+      lastStagedNumstat = stagedStat;
+      lastUnstagedNumstat = unstagedStat;
+      classified = classifyGitStatus(statusRes, { stagedNumstat: stagedStat, unstagedNumstat: unstagedStat });
+      branchInfo = summarizeBranch(statusRes);
+      void ctx.broadcast(GIT_STATUS_TOPIC, { project: projectId, status: statusRes }).catch(() => {});
+      renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
+      syncTabs();
+      if (activeTab === "changes") changesView.update(classified, selectedDiff, true);
+    }
+    if (flags.shared && !repoInfo?.subdir) {
+      const keepCount = Math.max(LOG_PAGE_SIZE, commits.length);
+      const [logRes, refsRes, wtRes, stashRes] = await Promise.all([
+        ctx.git.log(projectId, { limit: keepCount, skip: 0 }),
+        ctx.git.refs(projectId),
+        ctx.git.worktrees(projectId),
+        ctx.git.stashes(projectId),
+      ]);
+      if (projectId !== host.currentProject) return;
+      commits = logRes;
+      hasMoreCommits = hasMoreCommitPages(false, logRes.length, keepCount);
+      refs = refsRes; worktrees = wtRes; stashes = stashRes;
+      if (activeTab !== "changes") renderLeftContent();
+    }
+    if (flags.diff && selectedDiff) {
+      const still = resolveSelectedDiffTarget(classified, selectedDiff);
+      if (still && still.path === selectedDiff.path && still.section === selectedDiff.section) {
+        await openDiff(still, true);
+      } else if (still) {
+        await openDiff(still, false);
+      } else {
+        selectedDiff = null; currentParsedDiff = null;
+        detailView.renderDiff(null, null, false);
+      }
+    }
+  } catch (err) {
+    if (projectId === host.currentProject && isNotGrantedError(err)) host.showUnauthorized(projectId);
+  }
+});
+
+function handleInvalidation(projectId: string, notice: WorkspaceInvalidation): void {
   if (projectId !== host.currentProject || host.mode !== "ready") return;
   const plan = planGitInvalidation(notice, selectedDiff?.path ?? null);
-  if (plan.reloadGit) await host.reloadProject(true);
-  else if (plan.reloadSelectedDiff && selectedDiff) await openDiff(selectedDiff);
+  refreshCoalescer.schedule({ worktree: plan.reloadWorktree, shared: plan.reloadShared, diff: plan.reloadSelectedDiff });
 }
 
-ctx.onDispose?.(() => { host.dispose(); changesView.dispose(); historyView.dispose(); detailView.dispose(); stopBreakpoint(); });
+const offGitStatus = ctx.onMessage(GIT_STATUS_TOPIC, (data) => {
+  const parsed = parseGitStatusMessage(data);
+  if (!parsed || parsed.project !== host.currentProject || host.mode !== "ready") return;
+  classified = classifyGitStatus(parsed.status, { stagedNumstat: lastStagedNumstat, unstagedNumstat: lastUnstagedNumstat });
+  branchInfo = summarizeBranch(parsed.status);
+  renderBranchSummary(branchSummaryEl, branchInfo, repoInfo);
+  syncTabs();
+  if (activeTab === "changes") changesView.update(classified, selectedDiff, true);
+});
+
+ctx.onDispose?.(() => { refreshCoalescer.cancel(); offGitStatus(); host.dispose(); changesView.dispose(); historyView.dispose(); detailView.dispose(); stopBreakpoint(); });
 syncLayout(); syncTabs();
 await host.start();

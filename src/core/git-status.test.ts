@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifyGitStatus, summarizeBranch } from "./git-status.ts";
+import { classifyGitStatus, parseGitStatusMessage, summarizeBranch } from "./git-status.ts";
 
 describe("classifyGitStatus 状态归类与脏目录计算", () => {
   it("正确拆分冲突、暂存、未暂存、未跟踪，且同时修改暂存与工作区的文件会进入两边", () => {
@@ -80,5 +80,14 @@ describe("classifyGitStatus 状态归类与脏目录计算", () => {
     assert.equal(detached.label, "游离 1234567");
     assert.equal(detached.ahead, 0);
     assert.equal(detached.behind, 0);
+  });
+
+  it("parseGitStatusMessage 逐项校验跨页广播消息并拒绝非法载荷", () => {
+    assert.equal(parseGitStatusMessage(null), null);
+    assert.equal(parseGitStatusMessage({ project: "", status: { branch: {}, files: [] } }), null);
+    assert.equal(parseGitStatusMessage({ project: "p1", status: { branch: {} } }), null);
+    const ok = parseGitStatusMessage({ project: "p1", status: { branch: { head: "main" }, files: [] } });
+    assert.equal(ok?.project, "p1");
+    assert.equal(ok?.status.branch.head, "main");
   });
 });

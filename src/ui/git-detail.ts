@@ -121,7 +121,12 @@ export class GitDetailView {
     );
   }
 
-  renderDiff(target: SelectedDiffTarget | null, parsed: ParsedDiff | null, truncated: boolean): void {
+  renderDiff(
+    target: SelectedDiffTarget | null,
+    parsed: ParsedDiff | null,
+    truncated: boolean,
+    preserveScroll = false,
+  ): void {
     if (!target || !parsed) {
       this.disposeDiffVList();
       this.titleEl.textContent = "选择一项改动查看行内 Diff";
@@ -179,7 +184,7 @@ export class GitDetailView {
         renderRow: (row) => renderDiffRowEl(row),
       });
     }
-    this.diffVList.setItems(parsed.rows, false);
+    this.diffVList.setItems(parsed.rows, preserveScroll);
   }
 
   renderCommit(commit: WorkspaceCommit): void {

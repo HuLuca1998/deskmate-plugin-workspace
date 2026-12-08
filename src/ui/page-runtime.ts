@@ -21,7 +21,6 @@ export interface PageHostOptions {
   onDefaultAfterLoad: (projectId: string, keepSelection: boolean) => Promise<void>;
   onExecuteOpen: (event: OpenEvent) => Promise<void>;
   onInvalidation: (projectId: string, notice: WorkspaceInvalidation) => void;
-  onVisibleRefresh: (projectId: string) => void;
   readView: () => ViewState | null;
 }
 
@@ -36,7 +35,9 @@ export class WorkspacePageHost {
   private readonly openQueue = new OpenQueue();
   private pendingAuthOpen: OpenEvent | null = null;
   private initializing = true;
+  private deferredProject: string | null | undefined = undefined;
   private unwatch: (() => void) | null = null;
+  private initResyncTimer: ReturnType<typeof setTimeout> | null = null;
   private watchedProject: string | null = null;
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPayload = "";
@@ -69,10 +70,15 @@ export class WorkspacePageHost {
 
     this.offVis = this.ctx.ui.onVisibility((vis) => {
       if (!vis) { this.stopWatch(); this.clearView(); return; }
+      if (this.deferredProject !== undefined) {
+        const p = this.deferredProject;
+        this.deferredProject = undefined;
+        void this.switchProject(p);
+        return;
+      }
       if (!this.currentProject || this.mode !== "ready") return;
-      this.startWatch(this.currentProject);
+      this.startWatch(this.currentProject, false);
       this.pushViewNow();
-      this.opts.onVisibleRefresh(this.currentProject);
     });
   }
 
@@ -80,23 +86,48 @@ export class WorkspacePageHost {
     const [initialProject] = await Promise.all([this.projCtrl.init(), extraInit ? extraInit() : Promise.resolve()]);
     this.initializing = false;
     const early = this.openQueue.take();
-    if (early && (!this.opts.canAcceptEvent || this.opts.canAcceptEvent(early))) await this.handleOpen(early);
-    else await this.switchProject(initialProject);
+    if (early && (!this.opts.canAcceptEvent || this.opts.canAcceptEvent(early))) {
+      await this.handleOpen(early);
+      return;
+    }
+    // 后台预载的不可见页面暂不发目录/Git/文件请求，等首次可见再加载
+    if (!this.ctx.ui.visible()) {
+      this.deferredProject = initialProject;
+      this.currentProject = initialProject;
+      return;
+    }
+    await this.switchProject(initialProject);
   }
 
   setMode(next: string): void { this.mode = next; this.opts.onModeChange(next); }
   isStale(token: number, projectId: string): boolean { return token !== this.loadToken || projectId !== this.currentProject; }
 
-  startWatch(projectId: string): void {
+  startWatch(projectId: string, skipInitialResync = false): void {
     const visible = this.ctx.ui.visible();
     if (!visible) { this.stopWatch(); return; }
     if (!shouldStartWatch(this.watchedProject, projectId, visible)) return;
     this.stopWatch();
     this.watchedProject = projectId;
-    this.unwatch = this.ctx.workspace.watch(projectId, (n) => this.opts.onInvalidation(projectId, n));
+    let skipFirst = skipInitialResync;
+    if (skipFirst) {
+      this.initResyncTimer = setTimeout(() => { skipFirst = false; this.initResyncTimer = null; }, 2000);
+    }
+    this.unwatch = this.ctx.workspace.watch(projectId, (n) => {
+      if (skipFirst && n.resyncRequired && n.epoch === 0 && n.seq === 0) {
+        skipFirst = false;
+        if (this.initResyncTimer !== null) { clearTimeout(this.initResyncTimer); this.initResyncTimer = null; }
+        return;
+      }
+      this.opts.onInvalidation(projectId, n);
+    });
   }
 
-  stopWatch(): void { this.unwatch?.(); this.unwatch = null; this.watchedProject = null; }
+  stopWatch(): void {
+    if (this.initResyncTimer !== null) { clearTimeout(this.initResyncTimer); this.initResyncTimer = null; }
+    this.unwatch?.();
+    this.unwatch = null;
+    this.watchedProject = null;
+  }
 
   pushViewNow(): void {
     if (this.broadcastTimer !== null) { clearTimeout(this.broadcastTimer); this.broadcastTimer = null; }
@@ -160,7 +191,7 @@ export class WorkspacePageHost {
     if (result !== "ready") return;
 
     this.setMode("ready");
-    this.startWatch(projectId);
+    this.startWatch(projectId, true);
     const queued = this.openQueue.take();
     if (queued && (!this.opts.canAcceptEvent || this.opts.canAcceptEvent(queued))) await this.opts.onExecuteOpen(queued);
     else await this.opts.onDefaultAfterLoad(projectId, keepSelection);
@@ -168,6 +199,7 @@ export class WorkspacePageHost {
   }
 
   async switchProject(projectId: string | null): Promise<void> {
+    this.deferredProject = undefined;
     this.currentProject = projectId;
     this.opts.onProjectReset?.();
     if (!projectId) {
@@ -184,6 +216,7 @@ export class WorkspacePageHost {
 
   private async handleOpen(event: OpenEvent): Promise<void> {
     if (this.opts.canAcceptEvent && !this.opts.canAcceptEvent(event)) return;
+    this.deferredProject = undefined;
     const targetProject = event.target.project;
     if (targetProject !== this.currentProject || this.mode !== "ready") {
       this.pendingAuthOpen = event;

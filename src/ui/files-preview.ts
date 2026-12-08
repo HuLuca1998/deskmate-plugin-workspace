@@ -42,18 +42,23 @@ export async function fetchPreviewState(
   projectId: string,
   relPath: string,
   bustImageCache: boolean,
-): Promise<{ status: "ok" | "missing" | "unauthorized"; state?: PreviewState }> {
+  signal?: AbortSignal,
+): Promise<{ status: "ok" | "missing" | "unauthorized" | "aborted"; state?: PreviewState }> {
+  if (signal?.aborted) return { status: "aborted" };
   if (isPreviewImage(relPath)) {
     const imageUrl = buildImageContentUrl(ctx.workspace.contentUrl(projectId, relPath), bustImageCache ? Date.now() : undefined);
     let size: number | undefined;
     try {
       const st = (await ctx.workspace.stat(projectId, [relPath]))[0];
+      if (signal?.aborted) return { status: "aborted" };
       if (st && !("missing" in st)) size = st.size;
     } catch { /* 仅展示图片本体 */ }
+    if (signal?.aborted) return { status: "aborted" };
     return { status: "ok", state: { path: relPath, kind: "image", imageUrl, ...(size !== undefined ? { size } : {}) } };
   }
   try {
     const res = await ctx.workspace.read(projectId, relPath);
+    if (signal?.aborted) return { status: "aborted" };
     if (res.binary) return { status: "ok", state: { path: relPath, kind: "binary", size: res.size } };
     return {
       status: "ok",
@@ -64,6 +69,7 @@ export async function fetchPreviewState(
       },
     };
   } catch (err) {
+    if (signal?.aborted) return { status: "aborted" };
     if (isNotGrantedError(err)) return { status: "unauthorized" };
     if (isNotFoundError(err)) return { status: "missing", state: { path: relPath, kind: "missing" } };
     if (isTooLargeError(err)) return { status: "ok", state: { path: relPath, kind: "too-large" } };

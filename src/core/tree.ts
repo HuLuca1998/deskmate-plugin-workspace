@@ -309,7 +309,13 @@ export class FileTreeStore {
     );
 
     if (notice.resyncRequired) {
-      this.listings.clear();
+      // 保留已展开目录的现有缓存，取回新数据再替换，避免树闪成 0 项与滚动归零；未展开目录直接清缓存即可
+      for (const dir of [...this.listings.keys()]) {
+        if (dir !== "" && !this.expanded.has(dir)) {
+          this.listings.delete(dir);
+          this.ruleIgnored.delete(dir);
+        }
+      }
       const dirs = ["", ...[...this.expanded].sort()];
       return {
         reloadDirs: dirs,
