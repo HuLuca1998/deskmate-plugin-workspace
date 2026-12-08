@@ -41,8 +41,8 @@ const baseUrl = `http://127.0.0.1:${port}/dev/preview.html`;
 
 // 加载已安装的 Playwright
 const pwCandidates = [
+  ...(process.env.PLAYWRIGHT_MODULE ? [process.env.PLAYWRIGHT_MODULE] : []),
   path.join(path.dirname(process.execPath), "..", "lib", "node_modules", "playwright", "index.mjs"),
-  "/Users/luca/.nvm/versions/node/v25.6.1/lib/node_modules/playwright/index.mjs",
 ];
 let pwPath = pwCandidates.find((p) => fs.existsSync(p));
 if (!pwPath) {

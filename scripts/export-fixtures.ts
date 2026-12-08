@@ -7,9 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO_ROOT =
-  process.argv[2] ??
-  "/Users/luca/work/deskmate/.claude/worktrees/blissful-meninsky-72373b";
+// 导哪个 git 仓库当预览夹具：命令行第一个参数，或 DESKMATE_REPO；默认是当前目录
+const REPO_ROOT = process.argv[2] ?? process.env.DESKMATE_REPO ?? process.cwd();
 
 const outFile = fileURLToPath(
   new URL("../dev/fixtures/deskmate-repo.json", import.meta.url),

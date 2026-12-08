@@ -30,7 +30,7 @@
 ```bash
 npm test          # 运行纯逻辑单元测试
 npm run build     # 编译 src/ -> dist/ 并拷贝 ui/ -> dist/ui/，打印首包 gzip 体积
-npm run fixtures  # 从只读 Deskmate 仓库导出本地预览夹具到 dev/fixtures/
+npm run fixtures -- <某个 git 仓库的路径>  # 导出本地预览夹具到 dev/fixtures/（不进 git，里面有那个仓库的提交历史）
 ```
 
 本地预览：启动静态服务访问 `dev/preview.html` 即可在深浅主题下预览文件页、Git 页、未授权态与 5 万文件压测态。
