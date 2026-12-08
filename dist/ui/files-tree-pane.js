@@ -3,20 +3,24 @@ import { el, icon, iconButton } from "./icons.js";
 import { VirtualList } from "./virtual-list.js";
 const TREE_ROW_HEIGHT = 26;
 /**
- * 右侧文件树面板：包含顶部筛选与工具按钮、固定行高虚拟滚动树、窄屏抽屉遮罩与拖拽调宽分隔条。
+ * 右侧文件树面板：顶部筛选、固定 26px 行高虚拟滚动树、跟随行柔闪、窄屏滑出抽屉与拖拽调宽分隔条。
  */
 export class FilesTreePane {
     resizerEl;
     scrimEl;
     paneEl;
+    listEl;
     filterInput;
     ignoredBtn;
     footEl;
     vlist;
     callbacks;
     selectedPath = null;
+    flashedPath = null;
+    flashTimer = null;
     treeWidth = TREE_DEFAULT_WIDTH;
     canResize = true;
+    progScrollUntil = 0;
     constructor(callbacks) {
         this.callbacks = callbacks;
         this.resizerEl = el("div", "split-resizer");
@@ -46,12 +50,20 @@ export class FilesTreePane {
             callbacks.onCollapseAll();
         });
         treeHead.append(filterBox, this.ignoredBtn, collapseAllBtn);
-        const listEl = el("div", "tree-list");
-        listEl.setAttribute("role", "tree");
+        this.listEl = el("div", "tree-list");
+        this.listEl.setAttribute("role", "tree");
         this.footEl = el("div", "tree-foot mono");
-        this.paneEl.append(treeHead, listEl, this.footEl);
+        this.paneEl.append(treeHead, this.listEl, this.footEl);
+        const markUser = () => this.callbacks.onUserInteract();
+        this.paneEl.addEventListener("pointerdown", markUser, { passive: true });
+        this.paneEl.addEventListener("wheel", markUser, { passive: true });
+        this.paneEl.addEventListener("keydown", markUser);
+        this.listEl.addEventListener("scroll", () => {
+            if (performance.now() > this.progScrollUntil)
+                markUser();
+        }, { passive: true });
         this.vlist = new VirtualList({
-            container: listEl,
+            container: this.listEl,
             rowHeight: TREE_ROW_HEIGHT,
             overscan: 4,
             renderRow: (row) => this.renderRow(row),
@@ -60,12 +72,33 @@ export class FilesTreePane {
     }
     renderRows(rows, selectedPath, totalChanges, preserveScroll) {
         this.selectedPath = selectedPath;
+        this.progScrollUntil = performance.now() + 120;
         this.vlist.setItems(rows, preserveScroll);
         const changedHint = totalChanges > 0 ? ` · ${totalChanges} 处改动` : "";
         this.footEl.textContent = `${rows.length.toLocaleString()} 项${changedHint}`;
     }
     scrollToIndex(index) {
+        this.progScrollUntil = performance.now() + 200;
         this.vlist.scrollToIndex(index);
+    }
+    /** 被「跟随」切过去的文件在文件树里柔闪一次（减少动态效果时退为静态强调点）。 */
+    flashPath(relPath) {
+        if (this.flashTimer !== null) {
+            clearTimeout(this.flashTimer);
+            this.flashTimer = null;
+        }
+        this.flashedPath = relPath;
+        this.vlist.refresh();
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        if (!reduced) {
+            this.flashTimer = setTimeout(() => {
+                this.flashTimer = null;
+                this.flashedPath = null;
+                this.listEl.querySelectorAll(".tree-row.is-follow-flash").forEach((n) => {
+                    n.classList.remove("is-follow-flash");
+                });
+            }, 620);
+        }
     }
     mountedRowCount() {
         return this.vlist.mountedRowCount();
@@ -91,6 +124,8 @@ export class FilesTreePane {
         this.paneEl.style.width = isNarrow ? "" : `${this.treeWidth}px`;
     }
     dispose() {
+        if (this.flashTimer !== null)
+            clearTimeout(this.flashTimer);
         this.vlist.dispose();
     }
     bindResizeDrag() {
@@ -131,6 +166,8 @@ export class FilesTreePane {
             btn.setAttribute("aria-expanded", String(row.expanded));
         if (row.path === this.selectedPath)
             btn.classList.add("is-selected");
+        if (row.path === this.flashedPath)
+            btn.classList.add("is-follow-flash");
         if (row.ignored)
             btn.classList.add("is-ignored");
         if (row.gitTone)
@@ -159,12 +196,10 @@ export class FilesTreePane {
             btn.appendChild(dot);
         }
         btn.addEventListener("click", () => {
-            if (row.kind === "dir") {
+            if (row.kind === "dir")
                 this.callbacks.onToggleDir(row.path);
-            }
-            else {
+            else
                 this.callbacks.onSelectFile(row.path);
-            }
         });
         return btn;
     }

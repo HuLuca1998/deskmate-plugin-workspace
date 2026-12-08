@@ -1,5 +1,6 @@
 import { isPreviewImage } from "./format.js";
 import { computeLineStates, detectLanguage } from "./highlight.js";
+import { exceedsRichPreviewLimit } from "./markdown.js";
 export const TREE_MIN_WIDTH = 180;
 export const TREE_MAX_WIDTH = 360;
 export const TREE_DEFAULT_WIDTH = 240;
@@ -41,11 +42,12 @@ export function buildImageContentUrl(baseUrl, cacheBustTs) {
     const sep = baseUrl.includes("?") ? "&" : "?";
     return `${baseUrl}${sep}t=${cacheBustTs}`;
 }
-/** 统一文本换行符并预扫描跨行块注释状态与行号位数。 */
-export function prepareTextPreview(relPath, text) {
+/** 统一文本换行符并预扫描跨行块注释状态与行号位数；超 2 MiB 或 5 万行退回虚拟纯文本。 */
+export function prepareTextPreview(relPath, text, sizeBytes) {
     const lines = text.replace(/\r\n/g, "\n").split("\n");
-    const lang = detectLanguage(relPath);
-    const lineStates = computeLineStates(lines, lang);
+    const plainFallback = exceedsRichPreviewLimit(lines.length, sizeBytes);
+    const lang = plainFallback ? "plain" : detectLanguage(relPath);
+    const lineStates = plainFallback ? new Uint8Array(lines.length) : computeLineStates(lines, lang);
     const gutterDigits = String(Math.max(1, lines.length)).length;
-    return { lines, lineStates, lang, gutterDigits };
+    return { lines, lineStates, lang, gutterDigits, plainFallback };
 }

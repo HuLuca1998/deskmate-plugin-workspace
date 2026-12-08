@@ -146,6 +146,7 @@ const samplePaths = [
   "README.md",
   "package.json",
   ".gitignore",
+  "docs/adr-022-打开中介与对话联动.md",
   "docs/adr-020-工作区与工作台.md",
   "docs/rules/16-plugins.md",
   "docs/rules/07-color.md",

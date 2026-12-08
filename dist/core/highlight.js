@@ -4,7 +4,7 @@
  */
 import { KEYWORDS, pushToken, usesCBlockComments, } from "./highlight-lang.js";
 import { tokenizeConfigLine, tokenizeCssLine, tokenizeHtmlLine, tokenizeJsonLine, tokenizeMarkdownInline, } from "./highlight-markup.js";
-export { detectLanguage, } from "./highlight-lang.js";
+export { detectLanguage, resolveFenceLanguage, } from "./highlight-lang.js";
 /** 预扫描每行起始的跨行注释状态，供虚拟滚动按需高亮单行。 */
 export function computeLineStates(lines, lang) {
     const states = new Uint8Array(lines.length);

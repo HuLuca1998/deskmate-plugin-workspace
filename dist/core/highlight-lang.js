@@ -95,6 +95,18 @@ export function detectLanguage(filePath) {
         return "sh";
     return EXT_LANG[fileExt(filePath)] ?? "plain";
 }
+const FENCE_LANG = {
+    ts: "ts", tsx: "ts", typescript: "ts", js: "ts", jsx: "ts", javascript: "ts", mjs: "ts", cjs: "ts",
+    json: "json", jsonc: "json", css: "css", scss: "css", less: "css",
+    html: "html", xml: "html", svg: "html", md: "md", mdx: "md", markdown: "md",
+    sh: "sh", bash: "sh", zsh: "sh", shell: "sh", py: "py", python: "py",
+    rs: "rust", rust: "rust", go: "go", golang: "go", yml: "yaml", yaml: "yaml",
+    toml: "toml", sql: "sql", c: "c", cpp: "c", "c++": "c", java: "c", swift: "c", kt: "c",
+    diff: "diff", patch: "diff",
+};
+export function resolveFenceLanguage(lang) {
+    return FENCE_LANG[lang.trim().toLowerCase()] ?? "plain";
+}
 export function usesCBlockComments(lang) {
     return (lang === "ts" ||
         lang === "css" ||

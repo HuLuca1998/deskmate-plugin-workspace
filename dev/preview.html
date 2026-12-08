@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Deskmate 工作区插件 · 本地仿真预览</title>
+    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.8）</title>
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; }
       html, body {
@@ -14,33 +14,26 @@
         color: var(--foreground, #f1f2f5);
         overflow: hidden;
       }
-      .shell {
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-      }
+      .shell { height: 100%; display: flex; flex-direction: column; }
       .host-bar {
-        height: 42px;
-        padding: 0 14px;
+        min-height: 40px;
+        padding: 4px 12px;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         border-bottom: 1px solid var(--border);
         background: var(--sidebar, var(--window));
         flex-shrink: 0;
       }
       .shell.is-embed .host-bar { display: none; }
-      .host-title {
-        font-weight: 600;
-        font-size: 12.5px;
-        letter-spacing: -0.01em;
-      }
+      .host-title { font-weight: 600; font-size: 12px; letter-spacing: -0.01em; }
       .host-group {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: 2px;
         padding: 2px;
-        border-radius: 8px;
+        border-radius: 7px;
         background: var(--secondary);
         border: 1px solid var(--border);
       }
@@ -50,26 +43,16 @@
         background: transparent;
         color: var(--muted-foreground);
         font-family: inherit;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 500;
-        padding: 4px 10px;
-        border-radius: 6px;
+        padding: 3px 8px;
+        border-radius: 5px;
         cursor: pointer;
       }
-      .host-btn.is-on {
-        background: var(--card);
-        color: var(--foreground);
-        font-weight: 600;
-      }
-      .host-frame-wrap {
-        flex: 1;
-        min-height: 0;
-        padding: 10px;
-        display: flex;
-      }
-      .shell.is-embed .host-frame-wrap {
-        padding: 0;
-      }
+      .host-btn:hover { color: var(--foreground); }
+      .host-btn.is-on { background: var(--card); color: var(--foreground); font-weight: 600; }
+      .host-frame-wrap { flex: 1; min-height: 0; padding: 10px; display: flex; }
+      .shell.is-embed .host-frame-wrap { padding: 0; }
       .host-panel {
         flex: 1;
         min-height: 0;
@@ -79,16 +62,8 @@
         background: var(--background);
         display: flex;
       }
-      .shell.is-embed .host-panel {
-        border-radius: 0;
-        border: 0;
-      }
-      iframe {
-        width: 100%;
-        height: 100%;
-        border: 0;
-        display: block;
-      }
+      .shell.is-embed .host-panel { border-radius: 0; border: 0; }
+      iframe { width: 100%; height: 100%; border: 0; display: block; }
       .host-metrics {
         margin-left: auto;
         font-family: ui-monospace, "SF Mono", Menlo, monospace;
@@ -100,18 +75,26 @@
   <body>
     <div class="shell" id="shell">
       <header class="host-bar">
-        <span class="host-title">Deskmate 仿宿主预览</span>
+        <span class="host-title">Deskmate 仿宿主 1.8</span>
         <div class="host-group" role="group" aria-label="页面切换">
           <button type="button" class="host-btn" data-page="files">文件</button>
           <button type="button" class="host-btn" data-page="git">Git</button>
         </div>
         <div class="host-group" role="group" aria-label="深浅主题">
-          <button type="button" class="host-btn" data-scheme="dark">深色（石墨）</button>
-          <button type="button" class="host-btn" data-scheme="light">浅色（纸白）</button>
+          <button type="button" class="host-btn" data-scheme="dark">深色</button>
+          <button type="button" class="host-btn" data-scheme="light">浅色</button>
         </div>
-        <div class="host-group" role="group" aria-label="项目与权限">
+        <div class="host-group" role="group" aria-label="项目权限">
           <button type="button" class="host-btn" data-auth="granted">已授权</button>
           <button type="button" class="host-btn" data-auth="denied">未授权</button>
+        </div>
+        <div class="host-group" role="group" aria-label="手动触发 onOpen">
+          <button type="button" class="host-btn" data-open="md">开 MD</button>
+          <button type="button" class="host-btn" data-open="line">开代码:60</button>
+          <button type="button" class="host-btn" data-open="follow">跟随事件</button>
+          <button type="button" class="host-btn" data-open="missing">开缺失文件</button>
+          <button type="button" class="host-btn" data-open="diff">开 Diff</button>
+          <button type="button" class="host-btn" data-open="commit">开提交</button>
         </div>
         <span class="host-metrics" id="metrics"></span>
       </header>
@@ -123,75 +106,43 @@
     </div>
 
     <script type="module">
-      // 严格照 Deskmate client/src/lib/theme-vars.ts + server/src/contract/theme/themes.ts (graphite) 生成深浅主题变量
       function buildThemeVars(scheme) {
         const dark = scheme === "dark";
         const t = dark
           ? {
-              bg: "#0b0c10",
-              panel: "#121318",
-              tile: "#181a21",
-              text: "#f1f2f5",
-              muted: "#8e929e",
-              accent: "#8f97ff",
-              ok: "#4fd08b",
-              warn: "#f5b94e",
-              danger: "#f87171",
-              radius: 16,
-              accentInk: "#0d0f1a",
+              bg: "#0b0c10", panel: "#121318", tile: "#181a21",
+              text: "#f1f2f5", muted: "#8e929e", accent: "#8f97ff",
+              ok: "#4fd08b", warn: "#f5b94e", danger: "#f87171",
+              radius: 16, accentInk: "#0d0f1a",
             }
           : {
-              bg: "#e9e7e1",
-              panel: "#f6f5f1",
-              tile: "#ffffff",
-              text: "#1a1a1c",
-              muted: "#636267",
-              accent: "#3d5afe",
-              ok: "#1a8f55",
-              warn: "#b86e00",
-              danger: "#d92d2d",
-              radius: 16,
-              accentInk: "#ffffff",
+              bg: "#e9e7e1", panel: "#f6f5f1", tile: "#ffffff",
+              text: "#1a1a1c", muted: "#636267", accent: "#3d5afe",
+              ok: "#1a8f55", warn: "#b86e00", danger: "#d92d2d",
+              radius: 16, accentInk: "#ffffff",
             };
         const ink = dark ? "255 255 255" : "0 0 0";
         const a = (alpha) => `rgb(${ink} / ${alpha})`;
         const radius = Math.max(6, Math.min(14, Math.round(t.radius * 0.75)));
         return {
           "color-scheme": scheme,
-          "--background": t.panel,
-          "--foreground": t.text,
-          "--card": t.tile,
-          "--card-foreground": t.text,
-          "--popover": t.panel,
-          "--popover-foreground": t.text,
-          "--primary": t.accent,
-          "--primary-foreground": t.accentInk,
-          "--secondary": a(dark ? 0.065 : 0.05),
-          "--secondary-foreground": t.text,
-          "--muted": a(dark ? 0.065 : 0.05),
-          "--muted-foreground": t.muted,
-          "--accent": a(dark ? 0.13 : 0.1),
-          "--accent-foreground": t.text,
-          "--destructive": t.danger,
-          "--border": a(0.09),
-          "--input": a(0.12),
-          "--ring": t.accent,
-          "--radius": `${radius}px`,
-          "--sidebar": t.bg,
-          "--sidebar-foreground": t.text,
-          "--sidebar-border": a(0.09),
-          "--window": t.bg,
-          "--scrim": dark ? "rgb(0 0 0 / 0.45)" : "rgb(15 23 42 / 0.28)",
-          "--ok": t.ok,
-          "--warn": t.warn,
+          "--background": t.panel, "--foreground": t.text,
+          "--card": t.tile, "--card-foreground": t.text,
+          "--popover": t.panel, "--popover-foreground": t.text,
+          "--primary": t.accent, "--primary-foreground": t.accentInk,
+          "--secondary": a(dark ? 0.065 : 0.05), "--secondary-foreground": t.text,
+          "--muted": a(dark ? 0.065 : 0.05), "--muted-foreground": t.muted,
+          "--accent": a(dark ? 0.13 : 0.1), "--accent-foreground": t.text,
+          "--destructive": t.danger, "--border": a(0.09), "--input": a(0.12),
+          "--ring": t.accent, "--radius": `${radius}px`,
+          "--sidebar": t.bg, "--sidebar-foreground": t.text, "--sidebar-border": a(0.09),
+          "--window": t.bg, "--scrim": dark ? "rgb(0 0 0 / 0.45)" : "rgb(15 23 42 / 0.28)",
+          "--ok": t.ok, "--warn": t.warn,
           "--shadow-dialog": dark
             ? "0 32px 96px rgb(0 0 0 / 0.62)"
             : "0 20px 60px rgb(15 23 42 / 0.16), 0 4px 14px rgb(15 23 42 / 0.08)",
-          "--dur-1": "120ms",
-          "--dur-2": "200ms",
-          "--dur-3": "260ms",
-          "--dur-4": "340ms",
-          "--dur-5": "480ms",
+          "--dur-1": "120ms", "--dur-2": "200ms", "--dur-3": "260ms",
+          "--dur-4": "340ms", "--dur-5": "480ms",
           "--ease-out-soft": "cubic-bezier(0.2, 0.8, 0.2, 1)",
           "--ease-pop": "cubic-bezier(0.2, 0.9, 0.25, 1.06)",
           "--ease-move": "cubic-bezier(0.32, 0, 0.18, 1)",
@@ -213,17 +164,12 @@
 
       const fixture = await fetch("./fixtures/deskmate-repo.json").then((r) => r.json());
 
-      // 构造 5 万文件压测夹具（按需生成，仅在选中 stress-50k 时生成）
       let stressEntriesCache = null;
       function getStressEntries() {
         if (!stressEntriesCache) {
           stressEntriesCache = new Array(50_000);
           for (let i = 0; i < 50_000; i++) {
-            stressEntriesCache[i] = {
-              name: `module-${String(i + 1).padStart(5, "0")}.ts`,
-              kind: "file",
-              size: 1024 + (i % 4096),
-            };
+            stressEntriesCache[i] = { name: `module-${String(i + 1).padStart(5, "0")}.ts`, kind: "file", size: 1024 + (i % 4096) };
           }
         }
         return { entries: stressEntriesCache, truncated: false };
@@ -235,48 +181,98 @@
       const themeListeners = new Set();
       const settingsListeners = new Set();
       const dataListeners = new Set();
+      const openListeners = new Set();
+      const msgListeners = new Map();
+      let pendingBufferedOpen = null;
+      let lastBroadcastView = undefined;
+      let pageVisible = true;
+      const visListeners = new Set();
 
-      function notGrantedErr(project) {
-        const err = new Error("err.workspace.notGranted");
-        err.code = 40303;
-        err.params = { project, cap: "files" };
+      function apiErr(code, message, paramsObj) {
+        const err = new Error(message);
+        err.code = code;
+        if (paramsObj) err.params = paramsObj;
         return err;
       }
 
       function ensureGranted(project) {
-        if (!grantedSet.has(project)) throw notGrantedErr(project);
+        if (!grantedSet.has(project)) throw apiErr(40303, "err.workspace.notGranted", { project, cap: "files" });
+      }
+
+      function hasFixtureEntry(relPath) {
+        if (fixture.files[relPath]) return true;
+        const idx = relPath.lastIndexOf("/");
+        const dir = idx < 0 ? "" : relPath.slice(0, idx);
+        const name = idx < 0 ? relPath : relPath.slice(idx + 1);
+        const listing = fixture.listings[dir];
+        return Boolean(listing?.entries?.some((e) => e.name === name && e.kind === "file"));
       }
 
       function applyThemeToDoc(doc, scheme) {
         const vars = buildThemeVars(scheme);
-        for (const [k, v] of Object.entries(vars)) {
-          doc.documentElement.style.setProperty(k, v);
-        }
+        for (const [k, v] of Object.entries(vars)) doc.documentElement.style.setProperty(k, v);
         doc.documentElement.dataset.scheme = scheme;
         return { scheme, locale: "zh-CN", vars };
       }
 
-      function createMockCtx() {
-        const themeObj = () => ({
-          scheme: currentScheme,
-          locale: "zh-CN",
-          vars: buildThemeVars(currentScheme),
-        });
+      function dispatchOpen(event) {
+        const wantsGit = event.target.kind === "gitDiff" || event.target.kind === "commit";
+        const targetPage = wantsGit ? "git" : "files";
+        if (targetPage !== currentPage && event.source !== "follow") {
+          currentPage = targetPage;
+          pendingBufferedOpen = event;
+          syncHostUI();
+          void loadPage();
+          return;
+        }
+        if (openListeners.size === 0) {
+          pendingBufferedOpen = event;
+          return;
+        }
+        for (const fn of openListeners) fn(event);
+      }
 
+      window.__DESKMATE_DEV_OPEN__ = dispatchOpen;
+      window.__DESKMATE_DEV_LAST_VIEW__ = () => lastBroadcastView;
+      window.__DESKMATE_DEV_SET_VISIBLE__ = (v) => {
+        pageVisible = Boolean(v);
+        for (const fn of visListeners) fn(pageVisible);
+      };
+
+      function createMockCtx() {
+        const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
         return {
           id: "workspace",
-          apiVersion: "1.7.0",
+          apiVersion: "1.8.0",
           api: {
-            version: "1.7.0",
-            granted: {
-              hosts: [],
-              media: false,
-              pet: false,
-              systemMonitor: false,
-              tools: false,
-              workspace: { files: true, git: true },
-            },
+            version: "1.8.0",
+            granted: { hosts: [], media: false, pet: false, systemMonitor: false, tools: true, workspace: { files: true, git: true } },
           },
+          async open(target, opts = {}) {
+            ensureGranted(target.project);
+            dispatchOpen({ target, source: opts.source === "follow" ? "follow" : "agent" });
+            return target;
+          },
+          onOpen(fn) {
+            openListeners.add(fn);
+            if (pendingBufferedOpen) {
+              const ev = pendingBufferedOpen;
+              pendingBufferedOpen = null;
+              queueMicrotask(() => fn(ev));
+            }
+            return () => openListeners.delete(fn);
+          },
+          async broadcast(topic, data) {
+            if (topic === "view") lastBroadcastView = data;
+            const set = msgListeners.get(topic);
+            if (set) for (const fn of set) fn(data);
+          },
+          onMessage(topic, fn) {
+            if (!msgListeners.has(topic)) msgListeners.set(topic, new Set());
+            msgListeners.get(topic).add(fn);
+            return () => msgListeners.get(topic)?.delete(fn);
+          },
+          tools: { async register() {} },
           workspace: {
             async projects() {
               return [
@@ -285,16 +281,13 @@
                 { id: "private-docs", name: "private-docs（未授权）" },
               ];
             },
-            async request(project) {
-              grantedSet.add(project);
-              return true;
-            },
+            async request(project) { grantedSet.add(project); return true; },
             async list(project, dir) {
               ensureGranted(project);
-              if (project === "stress-50k") {
-                return dir === "" ? getStressEntries() : { entries: [], truncated: false };
-              }
-              return fixture.listings[dir] || { entries: [], truncated: false };
+              if (project === "stress-50k") return dir === "" ? getStressEntries() : { entries: [], truncated: false };
+              const hit = fixture.listings[dir];
+              if (!hit) throw apiErr(40408, "err.workspace.notFound", { path: dir });
+              return hit;
             },
             async stat(project, paths) {
               ensureGranted(project);
@@ -307,85 +300,52 @@
             async read(project, p) {
               ensureGranted(project);
               if (project === "stress-50k") {
-                return {
-                  binary: false,
-                  size: 160,
-                  text: `// 5 万文件虚拟列表压测文件：${p}\nexport const id = "${p}";\n`,
-                  truncated: false,
-                };
+                return { binary: false, size: 160, text: `// 5 万文件压测：${p}\nexport const id = "${p}";\n`, truncated: false };
               }
               const f = fixture.files[p];
-              if (!f) {
-                return {
-                  binary: false,
-                  size: 92,
-                  text: `// 夹具未收录此文件全文：${p}\n// 运行 npm run fixtures 可按需扩充导出范围。\n`,
-                  truncated: false,
-                };
+              if (f) {
+                if (f.binary) return { binary: true, size: f.size };
+                return { binary: false, size: f.size, text: f.text || "", truncated: Boolean(f.truncated) };
               }
-              if (f.binary) return { binary: true, size: f.size };
-              return {
-                binary: false,
-                size: f.size,
-                text: f.text || "",
-                truncated: Boolean(f.truncated),
-              };
+              if (hasFixtureEntry(p)) {
+                return { binary: false, size: 92, text: `// 夹具未收录全文：${p}\n`, truncated: false };
+              }
+              throw apiErr(40408, "err.workspace.notFound", { path: p });
             },
-            contentUrl(project, p) {
-              const f = fixture.files[p];
-              return f?.dataUrl || "";
-            },
-            watch(_project, _fn) {
-              return () => {};
-            },
+            contentUrl(_project, p) { return fixture.files[p]?.dataUrl || ""; },
+            watch() { return () => {}; },
           },
           git: {
             async repo(project) {
               ensureGranted(project);
-              if (project === "stress-50k") {
-                const err = new Error("err.git.notRepo");
-                err.code = 42205;
-                throw err;
-              }
+              if (project === "stress-50k") throw apiErr(42205, "err.git.notRepo");
               return fixture.git.repo;
             },
             async status(project) {
               ensureGranted(project);
-              if (project === "stress-50k") return { branch: { head: "bench" }, files: [] };
-              return fixture.git.status;
+              return project === "stress-50k" ? { branch: { head: "bench" }, files: [] } : fixture.git.status;
             },
             async log(project, opts = {}) {
               ensureGranted(project);
               const skip = opts.skip ?? 0;
-              const limit = opts.limit ?? 30;
-              return fixture.git.log.slice(skip, skip + limit);
+              return fixture.git.log.slice(skip, skip + (opts.limit ?? 30));
             },
-            async refs(project) {
-              ensureGranted(project);
-              return fixture.git.refs;
-            },
-            async worktrees(project) {
-              ensureGranted(project);
-              return fixture.git.worktrees;
-            },
-            async stashes(project) {
-              ensureGranted(project);
-              return fixture.git.stashes;
-            },
+            async refs(project) { ensureGranted(project); return fixture.git.refs; },
+            async worktrees(project) { ensureGranted(project); return fixture.git.worktrees; },
+            async stashes(project) { ensureGranted(project); return fixture.git.stashes; },
             async numstat(project, opts = {}) {
               ensureGranted(project);
               return opts.staged ? fixture.git.stagedNumstat : fixture.git.unstagedNumstat;
             },
             async diff(project, p, opts = {}) {
               ensureGranted(project);
-              const key = `${opts.staged ? "staged" : "unstaged"}:${p}`;
-              return fixture.git.diffs[key] || { patch: "", truncated: false };
+              return fixture.git.diffs[`${opts.staged ? "staged" : "unstaged"}:${p}`] || { patch: "", truncated: false };
             },
           },
           ui: {
-            visible: () => true,
+            visible: () => pageVisible,
             frame: () => ({ width: frame.clientWidth, height: frame.clientHeight }),
-            onVisibility: () => () => {},
+            onVisibility(fn) { visListeners.add(fn); return () => visListeners.delete(fn); },
             onFrame: () => () => {},
           },
           settings: {
@@ -395,39 +355,25 @@
               for (const fn of settingsListeners) fn({ ...settingsStore });
               return { ...settingsStore };
             },
-            onChange(fn) {
-              settingsListeners.add(fn);
-              return () => settingsListeners.delete(fn);
-            },
+            onChange(fn) { settingsListeners.add(fn); return () => settingsListeners.delete(fn); },
           },
           data: {
-            onChange(fn) {
-              dataListeners.add(fn);
-              return () => dataListeners.delete(fn);
-            },
-            async get() {
-              return Object.fromEntries(dataStore);
-            },
+            onChange(fn) { dataListeners.add(fn); return () => dataListeners.delete(fn); },
+            async get() { return Object.fromEntries(dataStore); },
             async save(v) {
               dataStore.clear();
               for (const [k, val] of Object.entries(v)) dataStore.set(k, val);
               for (const fn of dataListeners) fn(null);
             },
-            async read(k) {
-              return dataStore.has(k) ? dataStore.get(k) : null;
-            },
+            async read(k) { return dataStore.has(k) ? dataStore.get(k) : null; },
             async write(k, v) {
-              if (v === null) dataStore.delete(k);
-              else dataStore.set(k, v);
+              if (v === null) dataStore.delete(k); else dataStore.set(k, v);
               for (const fn of dataListeners) fn(k);
             },
           },
           onDispose: () => () => {},
           theme: themeObj,
-          onTheme(fn) {
-            themeListeners.add(fn);
-            return () => themeListeners.delete(fn);
-          },
+          onTheme(fn) { themeListeners.add(fn); return () => themeListeners.delete(fn); },
         };
       }
 
@@ -446,34 +392,21 @@
           const t = applyThemeToDoc(frame.contentDocument, currentScheme);
           for (const fn of themeListeners) fn(t);
         }
-        document.querySelectorAll("[data-page]").forEach((b) =>
-          b.classList.toggle("is-on", b.dataset.page === currentPage),
-        );
-        document.querySelectorAll("[data-scheme]").forEach((b) =>
-          b.classList.toggle("is-on", b.dataset.scheme === currentScheme),
-        );
-        document.querySelectorAll("[data-auth]").forEach((b) =>
-          b.classList.toggle("is-on", b.dataset.auth === authMode),
-        );
+        document.querySelectorAll("[data-page]").forEach((b) => b.classList.toggle("is-on", b.dataset.page === currentPage));
+        document.querySelectorAll("[data-scheme]").forEach((b) => b.classList.toggle("is-on", b.dataset.scheme === currentScheme));
+        document.querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("is-on", b.dataset.auth === authMode));
       }
 
       let loadSeq = 0;
-
       async function loadPage() {
         const seq = ++loadSeq;
-        themeListeners.clear();
-        settingsListeners.clear();
-        dataListeners.clear();
-
+        themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear();
         const pageUrl = new URL(`../dist/ui/${currentPage}.html`, location.href);
         const rawHtml = await fetch(`${pageUrl.href}?t=${Date.now()}`).then((r) => r.text());
         if (seq !== loadSeq) return;
 
-        // 重建同源 iframe，把 __DESKMATE_DEV_CONNECT__ 注入该页面自己的 window，再写入带 <base> 的 HTML，
-        // 确保模块脚本执行时直接从本窗口 globalThis 取到钩子，不依赖跨源 parent。
         const nextFrame = document.createElement("iframe");
-        nextFrame.id = "frame";
-        nextFrame.title = "工作区插件预览";
+        nextFrame.id = "frame"; nextFrame.title = "工作区插件预览";
         panelEl.replaceChildren(nextFrame);
         frame = nextFrame;
 
@@ -485,48 +418,44 @@
           : `${baseTag}\n${rawHtml}`;
 
         bindDevConnect(frame);
-        doc.open();
-        doc.write(injectedHtml);
-        doc.close();
+        doc.open(); doc.write(injectedHtml); doc.close();
         bindDevConnect(frame);
         applyThemeToDoc(doc, currentScheme);
       }
 
-      document.querySelectorAll("[data-page]").forEach((b) =>
-        b.addEventListener("click", () => {
-          currentPage = b.dataset.page;
-          syncHostUI();
-          loadPage();
-        }),
-      );
-      document.querySelectorAll("[data-scheme]").forEach((b) =>
-        b.addEventListener("click", () => {
-          currentScheme = b.dataset.scheme;
-          syncHostUI();
-        }),
-      );
-      document.querySelectorAll("[data-auth]").forEach((b) =>
-        b.addEventListener("click", () => {
-          authMode = b.dataset.auth;
-          grantedSet.clear();
-          if (authMode === "granted") {
-            grantedSet.add("deskmate");
-            grantedSet.add("stress-50k");
-          }
-          syncHostUI();
-          loadPage();
-        }),
-      );
+      document.querySelectorAll("[data-page]").forEach((b) => b.addEventListener("click", () => { currentPage = b.dataset.page; syncHostUI(); loadPage(); }));
+      document.querySelectorAll("[data-scheme]").forEach((b) => b.addEventListener("click", () => { currentScheme = b.dataset.scheme; syncHostUI(); }));
+      document.querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => {
+        authMode = b.dataset.auth; grantedSet.clear();
+        if (authMode === "granted") { grantedSet.add("deskmate"); grantedSet.add("stress-50k"); }
+        syncHostUI(); loadPage();
+      }));
+
+      document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
+        const kind = b.dataset.open;
+        if (kind === "md") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "docs/adr-022-打开中介与对话联动.md" }, source: "agent" });
+        else if (kind === "line") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "server/src/plugins/plugin-workspace.ts", line: 60 }, source: "user" });
+        else if (kind === "follow") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "server/src/workspace/git.ts" }, source: "follow" });
+        else if (kind === "missing") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "docs/nonexistent/ghost.md" }, source: "user" });
+        else if (kind === "diff") {
+          const firstChanged = fixture.git.status.files[0]?.path || "README.md";
+          dispatchOpen({ target: { kind: "gitDiff", project: "deskmate", path: firstChanged }, source: "agent" });
+        } else if (kind === "commit") {
+          const oid = fixture.git.log[1]?.oid || fixture.git.log[0]?.oid || "0000000";
+          dispatchOpen({ target: { kind: "commit", project: "deskmate", oid }, source: "user" });
+        }
+      }));
 
       setInterval(() => {
         const fn = frame.contentWindow?.__WORKSPACE_METRICS__;
+        const view = lastBroadcastView ? ` · view=${lastBroadcastView.path ?? lastBroadcastView.page}` : "";
         if (typeof fn === "function") {
           const m = fn();
-          metricsEl.textContent = `树 ${m.treeMountedRows}/${m.treeTotalRows} 行 · 预览 ${m.previewMountedLines}/${m.previewTotalLines} 行`;
+          metricsEl.textContent = `树 ${m.treeMountedRows}/${m.treeTotalRows} · 预览 ${m.previewMountedLines}/${m.previewTotalLines} · follow:${m.followMode}${view}`;
         } else {
-          metricsEl.textContent = "";
+          metricsEl.textContent = view ? view.slice(3) : "";
         }
-      }, 600);
+      }, 500);
 
       syncHostUI();
       loadPage();
