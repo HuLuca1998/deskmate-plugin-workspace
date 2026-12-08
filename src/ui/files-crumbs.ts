@@ -16,6 +16,7 @@ export class BreadcrumbController {
   readonly rootEl: HTMLElement;
   private readonly callbacks: BreadcrumbCallbacks;
   private openPopover: HTMLElement | null = null;
+  private lastPath = "";
   private readonly onDocClick: (ev: MouseEvent) => void;
 
   constructor(callbacks: BreadcrumbCallbacks) {
@@ -47,14 +48,35 @@ export class BreadcrumbController {
     document.removeEventListener("click", this.onDocClick);
   }
 
+  rerender(): void {
+    if (this.lastPath) this.render(this.lastPath);
+  }
+
   render(filePath: string): void {
+    this.lastPath = filePath;
     this.rootEl.replaceChildren();
     if (!filePath) {
       this.rootEl.appendChild(el("span", "crumb-empty", "在右侧选择文件预览"));
       return;
     }
     const segs = buildBreadcrumbs(filePath);
-    segs.forEach((seg, idx) => {
+    const compact = this.rootEl.clientWidth > 0 && this.rootEl.clientWidth < 260;
+    const shown = compact && segs.length > 1 ? [segs[segs.length - 1]!] : segs;
+    if (compact && segs.length > 1) {
+      const parentSeg = segs[segs.length - 2]!;
+      const dots = document.createElement("button");
+      dots.type = "button";
+      dots.className = "crumb-btn crumb-ellipsis";
+      dots.textContent = "…";
+      dots.title = `查看 ${parentSeg.path} 下的同级项`;
+      dots.setAttribute("aria-label", dots.title);
+      dots.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void this.openSiblingMenu(dots, parentSeg.path, filePath);
+      });
+      this.rootEl.append(dots, el("span", "crumb-sep", "/"));
+    }
+    shown.forEach((seg, idx) => {
       if (idx > 0) {
         this.rootEl.appendChild(el("span", "crumb-sep", "/"));
       }
@@ -62,7 +84,7 @@ export class BreadcrumbController {
       btn.type = "button";
       btn.className = `crumb-btn${seg.isLast ? " is-current" : ""}`;
       btn.textContent = seg.name;
-      btn.title = `查看 ${seg.parentDir || "根目录"} 下的同级项`;
+      btn.title = seg.isLast ? `${filePath}（点击查看同级项）` : `查看 ${seg.parentDir || "根目录"} 下的同级项`;
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         void this.openSiblingMenu(btn, seg.parentDir, seg.path);

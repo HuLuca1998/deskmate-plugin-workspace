@@ -13,7 +13,7 @@ import type {
   WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
 import { el, icon, iconButton } from "./icons.ts";
-import { buildEmptyCard } from "./project-bar.ts";
+import { buildStateView } from "./project-bar.ts";
 
 /** 顶栏：当前分支、上游与 ↓N ↑M（纯只读展示）。 */
 export function renderBranchSummary(
@@ -70,7 +70,7 @@ export function renderChangesList(
   const nonEmpty = sections.filter((s) => s.items.length > 0);
   if (nonEmpty.length === 0) {
     container.appendChild(
-      buildEmptyCard({
+      buildStateView({
         iconName: "git-branch",
         title: "工作区很干净",
         desc: "当前没有未提交的改动或未跟踪文件。",
@@ -142,8 +142,9 @@ export function renderHistoryList(
   container.replaceChildren();
   if (opts.isSubdir) {
     container.appendChild(
-      buildEmptyCard({
+      buildStateView({
         iconName: "git-commit",
+        tone: "warn",
         title: "子目录项目不展示整仓历史",
         desc: "当前项目不是 Git 仓库根目录，按安全边界仅展示目录内状态与 Diff。",
       }),
@@ -152,7 +153,7 @@ export function renderHistoryList(
   }
   if (opts.commits.length === 0) {
     container.appendChild(
-      buildEmptyCard({
+      buildStateView({
         iconName: "git-commit",
         title: "暂无提交历史",
         desc: "当前分支还没有任何提交记录。",
@@ -234,8 +235,9 @@ export function renderRefsList(
   container.replaceChildren();
   if (opts.isSubdir) {
     container.appendChild(
-      buildEmptyCard({
+      buildStateView({
         iconName: "git-branch",
+        tone: "warn",
         title: "子目录项目不展示整仓分支",
         desc: "仅当项目根目录是 Git 工作树根目录时展示分支、工作树与 Stash。",
       }),
