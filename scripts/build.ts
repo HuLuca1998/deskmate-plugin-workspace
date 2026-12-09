@@ -1,7 +1,7 @@
 /**
  * 构建插件：把 src/ 编译到 dist/（排除 *.test.ts），再把 ui/ 下的 HTML/CSS 拷到 dist/ui/。
- * 优先使用本地 tsc（若已安装）；未安装时使用 Node 25 内置 stripTypeScriptTypes 剥离类型并重写相对 .ts 引用。
- * 打包完成后打印各页面首包体积（原始 + gzip），确保满足 < 100 KB gzip 预算。
+ * 优先使用本地 tsc（若已安装）；未安装时使用 Node 内置 stripTypeScriptTypes 剥离类型并重写相对 .ts 引用。
+ * 打包完成后打印三个会话视图（tree / preview / git）的首包体积（原始 + gzip）。
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -42,7 +42,6 @@ function compileWithNode(): void {
     const raw = fs.readFileSync(file, "utf8");
     const stripped = stripTypeScriptTypes(raw, { mode: "strip" });
     const rewritten = rewriteTsImports(stripped);
-    // 清理剥离类型后留下的大段空行，减小产物体积
     const compacted = rewritten.replace(/\n{3,}/g, "\n\n").trim() + "\n";
     fs.writeFileSync(outPath, compacted, "utf8");
   }
@@ -82,6 +81,8 @@ function collectStaticModules(entryFile: string, htmlDir: string): string[] {
   });
 }
 
+const pageModules = new Map<string, string[]>();
+
 for (const file of walk(uiDir)) {
   const rel = path.relative(uiDir, file);
   const outPath = path.join(distDir, "ui", rel);
@@ -93,6 +94,7 @@ for (const file of walk(uiDir)) {
       const htmlDir = path.dirname(outPath);
       const entry = path.resolve(htmlDir, m[1]);
       const mods = collectStaticModules(entry, htmlDir);
+      pageModules.set(rel, mods.map((href) => path.relative(distDir, path.resolve(htmlDir, href))));
       const links = mods.map((href) => `    <link rel="modulepreload" href="${href}" />`).join("\n");
       if (links) html = html.replace(m[0], `${links}\n    ${m[0]}`);
     }
@@ -102,7 +104,6 @@ for (const file of walk(uiDir)) {
   }
 }
 
-// 统计 dist/ 内全部文件及两个菜单页面的首包体积（原始 + gzip）
 const allFiles = walk(distDir).sort();
 let totalRaw = 0;
 let totalGzip = 0;
@@ -110,7 +111,7 @@ let totalGzip = 0;
 function measure(relPaths: string[]): { raw: number; gzip: number } {
   let raw = 0;
   let gzip = 0;
-  for (const rel of relPaths) {
+  for (const rel of new Set(relPaths)) {
     const full = path.join(distDir, rel);
     if (!fs.existsSync(full)) continue;
     const buf = fs.readFileSync(full);
@@ -126,58 +127,12 @@ for (const file of allFiles) {
   totalGzip += gzipSync(buf, { level: 9 }).byteLength;
 }
 
-const filesPageAssets = [
-  "ui/files.html",
-  "ui/common.css",
-  "ui/files.css",
-  "ui/files-page.js",
-  "ui/files-preview.js",
-  "ui/markdown-view.js",
-  "ui/files-tree-pane.js",
-  "ui/files-crumbs.js",
-  "ui/page-runtime.js",
-  "ui/icons.js",
-  "ui/project-bar.js",
-  "ui/virtual-list.js",
-  "sdk/deskmate.js",
-  "core/settings.js",
-  "core/tree.js",
-  "core/files-state.js",
-  "core/open-follow.js",
-  "core/markdown.js",
-  "core/git-status.js",
-  "core/git-view.js",
-  "core/highlight.js",
-  "core/highlight-lang.js",
-  "core/highlight-markup.js",
-  "core/format.js",
-];
-
-const gitPageAssets = [
-  "ui/git.html",
-  "ui/common.css",
-  "ui/git.css",
-  "ui/git-page.js",
-  "ui/git-lists.js",
-  "ui/git-detail.js",
-  "ui/page-runtime.js",
-  "ui/icons.js",
-  "ui/project-bar.js",
-  "ui/virtual-list.js",
-  "sdk/deskmate.js",
-  "core/tree.js",
-  "core/open-follow.js",
-  "core/git-status.js",
-  "core/git-view.js",
-  "core/diff.js",
-  "core/format.js",
-];
-
-const filesSize = measure(filesPageAssets);
-const gitSize = measure(gitPageAssets);
-
 const kb = (n: number) => `${(n / 1024).toFixed(2)} KB`;
 console.log(`built dist/ (${allFiles.length} files)`);
-console.log(`  dist total: ${kb(totalRaw)} raw / ${kb(totalGzip)} gzip`);
-console.log(`  files page: ${kb(filesSize.raw)} raw / ${kb(filesSize.gzip)} gzip`);
-console.log(`  git page:   ${kb(gitSize.raw)} raw / ${kb(gitSize.gzip)} gzip`);
+console.log(`  dist total:   ${kb(totalRaw)} raw / ${kb(totalGzip)} gzip`);
+for (const name of ["tree", "preview", "git"] as const) {
+  const html = `${name}.html`;
+  const assets = [`ui/${html}`, "ui/common.css", `ui/${name}.css`, ...(pageModules.get(html) ?? [])];
+  const sz = measure(assets);
+  console.log(`  ${name.padEnd(7)} view: ${kb(sz.raw)} raw / ${kb(sz.gzip)} gzip`);
+}

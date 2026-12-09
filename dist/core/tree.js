@@ -57,6 +57,104 @@ export function computeVirtualWindow(totalCount, scrollTop, viewportHeight, rowH
     const end = Math.min(totalCount, rawStart + visible + overscan);
     return { start, end, totalHeight: totalCount * rowHeight, offsetY: start * rowHeight };
 }
+/** 把按 `/` 分段的条目插入路径前缀树，并自底向上汇总每个目录的真实叶子数。 */
+export function buildPathTrie(prefix, items, getSegments) {
+    const root = { id: prefix, name: "", leaves: [], children: new Map(), leafCount: 0 };
+    for (const item of items) {
+        const segs = getSegments(item);
+        let cur = root;
+        let acc = "";
+        for (let i = 0; i < segs.length - 1; i++) {
+            const seg = segs[i] ?? "";
+            if (!seg)
+                continue;
+            acc = acc ? `${acc}/${seg}` : seg;
+            let next = cur.children.get(seg);
+            if (!next) {
+                next = { id: `${prefix}:${acc}`, name: seg, leaves: [], children: new Map(), leafCount: 0 };
+                cur.children.set(seg, next);
+            }
+            cur = next;
+        }
+        cur.leaves.push(item);
+    }
+    const countLeaves = (node) => {
+        let total = node.leaves.length;
+        for (const child of node.children.values())
+            total += countLeaves(child);
+        node.leafCount = total;
+        return total;
+    };
+    countLeaves(root);
+    return root;
+}
+/**
+ * 单孩子目录链合并：当一个目录没有直接叶子且只有一个子目录时，连成一行（如 `feat/login/oauth`）。
+ * 与文件树的单子目录连行遵循同一条规则，返回终点节点、拼接名及沿途所有节点 ID。
+ */
+export function compactTrieChain(start) {
+    let node = start;
+    let label = start.name;
+    const compactIds = [start.id];
+    while (node.leaves.length === 0 && node.children.size === 1) {
+        const onlyChild = node.children.values().next().value;
+        if (!onlyChild)
+            break;
+        node = onlyChild;
+        label = `${label}/${node.name}`;
+        compactIds.push(node.id);
+    }
+    return { node, label, compactIds };
+}
+export function computeTreeKeyAction(rows, activeIndex, key) {
+    const cur = rows[activeIndex];
+    if (!cur)
+        return null;
+    const findStep = (start, delta) => {
+        for (let i = start + delta; i >= 0 && i < rows.length; i += delta) {
+            if (rows[i]?.interactive)
+                return i;
+        }
+        return -1;
+    };
+    if (key === "ArrowDown") {
+        const next = findStep(activeIndex, 1);
+        return next >= 0 ? { type: "focus", index: next } : null;
+    }
+    if (key === "ArrowUp") {
+        const prev = findStep(activeIndex, -1);
+        return prev >= 0 ? { type: "focus", index: prev } : null;
+    }
+    if (key === "Home") {
+        const first = findStep(-1, 1);
+        return first >= 0 ? { type: "focus", index: first } : null;
+    }
+    if (key === "End") {
+        const last = findStep(rows.length, -1);
+        return last >= 0 ? { type: "focus", index: last } : null;
+    }
+    if (key === "ArrowRight") {
+        if (cur.expandable && !cur.expanded)
+            return { type: "expand", index: activeIndex };
+        if (cur.expandable && cur.expanded) {
+            const next = findStep(activeIndex, 1);
+            return next >= 0 ? { type: "focus", index: next } : null;
+        }
+        return null;
+    }
+    if (key === "ArrowLeft") {
+        if (cur.expandable && cur.expanded)
+            return { type: "collapse", index: activeIndex };
+        for (let i = activeIndex - 1; i >= 0; i--) {
+            if (rows[i].interactive && rows[i].depth < cur.depth)
+                return { type: "focus", index: i };
+        }
+        return null;
+    }
+    if (key === "Enter" || key === " ")
+        return { type: "activate", index: activeIndex };
+    return null;
+}
 /** 纯逻辑文件树状态：懒加载目录缓存、预计算忽略集合、局部展开折叠、紧凑目录链与失效规划。 */
 export class FileTreeStore {
     expanded = new Set();

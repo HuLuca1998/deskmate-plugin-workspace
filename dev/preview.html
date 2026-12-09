@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.8）</title>
+    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.9）</title>
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; }
       html, body {
@@ -16,12 +16,12 @@
       }
       .shell { height: 100%; display: flex; flex-direction: column; }
       .host-bar {
-        min-height: 40px;
-        padding: 4px 12px;
+        min-height: 38px;
+        padding: 4px 10px;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         border-bottom: 1px solid var(--border);
         background: var(--sidebar, var(--window));
         flex-shrink: 0;
@@ -75,10 +75,11 @@
   <body>
     <div class="shell" id="shell">
       <header class="host-bar">
-        <span class="host-title">Deskmate 仿宿主 1.8</span>
-        <div class="host-group" role="group" aria-label="页面切换">
-          <button type="button" class="host-btn" data-page="files">文件</button>
-          <button type="button" class="host-btn" data-page="git">Git</button>
+        <span class="host-title">Deskmate 仿宿主 1.9</span>
+        <div class="host-group" role="group" aria-label="视图切换">
+          <button type="button" class="host-btn" data-view="tree">文件树</button>
+          <button type="button" class="host-btn" data-view="preview">预览</button>
+          <button type="button" class="host-btn" data-view="git">Git</button>
         </div>
         <div class="host-group" role="group" aria-label="深浅主题">
           <button type="button" class="host-btn" data-scheme="dark">深色</button>
@@ -88,11 +89,11 @@
           <button type="button" class="host-btn" data-auth="granted">已授权</button>
           <button type="button" class="host-btn" data-auth="denied">未授权</button>
         </div>
-        <div class="host-group" role="group" aria-label="手动触发 onOpen">
+        <div class="host-group" role="group" aria-label="触发 onOpen">
           <button type="button" class="host-btn" data-open="md">开 MD</button>
           <button type="button" class="host-btn" data-open="line">开代码:60</button>
           <button type="button" class="host-btn" data-open="follow">跟随事件</button>
-          <button type="button" class="host-btn" data-open="missing">开缺失文件</button>
+          <button type="button" class="host-btn" data-open="missing">缺失文件</button>
           <button type="button" class="host-btn" data-open="diff">开 Diff</button>
           <button type="button" class="host-btn" data-open="commit">开提交</button>
         </div>
@@ -100,7 +101,7 @@
       </header>
       <div class="host-frame-wrap">
         <div class="host-panel">
-          <iframe id="frame" title="工作区插件预览"></iframe>
+          <iframe id="frame" title="工作区会话视图预览"></iframe>
         </div>
       </div>
     </div>
@@ -150,13 +151,18 @@
       }
 
       const params = new URLSearchParams(location.search);
-      let currentPage = params.get("page") === "git" ? "git" : "files";
+      const rawView = params.get("view") || params.get("page") || "tree";
+      let currentView = ["tree", "preview", "git"].includes(rawView) ? rawView : "tree";
       let currentScheme = params.get("theme") === "light" ? "light" : "dark";
       let authMode = params.get("auth") === "denied" ? "denied" : "granted";
-      const initialProject = params.get("project") || "deskmate";
+      const sessionId = params.get("session") || "chat-demo-1";
+      const projectId = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
       const failMode = params.get("fail") || "";
       const withConflict = params.get("conflict") === "1";
+      const branchCount = Number(params.get("branches") || "0");
+      const withRecent = params.get("recent") === "1";
+      const cleanTree = params.get("clean") === "1";
 
       const shell = document.getElementById("shell");
       const panelEl = document.querySelector(".host-panel");
@@ -166,7 +172,6 @@
 
       const fixture = await fetch("./fixtures/deskmate-repo.json").then((r) => r.json());
 
-      // 注入一张带透明通道的示例 PNG（64×64 棋盘测试）与示例 CSV、冲突文件供预览与截图覆盖
       function makeSamplePngDataUrl() {
         const c = document.createElement("canvas");
         c.width = 128; c.height = 96;
@@ -184,6 +189,9 @@
         binary: false, size: 240, truncated: false,
         text: "module,throughput,p95_ms,status\nfs.watch,65000/s,0.16,ok\ngit.status,1240/s,14.2,ok\ntree.virtual,50000 rows,3.8,ok\ndiff.parse,64 KB,6.4,ok\n",
       };
+      if (cleanTree) {
+        fixture.git.status = { branch: fixture.git.status.branch, files: [] };
+      }
       if (withConflict) {
         fixture.git.status = {
           branch: { ...fixture.git.status.branch, upstream: "origin/main", ahead: 1, behind: 2 },
@@ -209,6 +217,31 @@
         };
       }
 
+      // 构造 N 条按 `/` 分段的仿真分支（用于 200+ 状态图与 2000 条滚动帧率压测）
+      function makeManyRefs(total) {
+        const groups = ["feat/workbench", "feat/ui/theme", "feat/git/tree", "fix/runtime", "release/2026/q4", "chore/deps"];
+        const out = [
+          { name: "main", remote: false, oid: "a1b2c3d4e5f60000", upstream: "origin/main", ahead: 0, behind: 0, current: false },
+          { name: "feat/workbench/session-views", remote: false, oid: "f9e8d7c6b5a40001", upstream: "origin/feat/workbench/session-views", ahead: 3, behind: 1, current: true },
+        ];
+        const localCount = Math.floor(total * 0.55);
+        for (let i = 2; i < total; i++) {
+          const isRemote = i >= localCount;
+          const g = groups[i % groups.length];
+          const remotePrefix = isRemote ? (i % 5 === 0 ? "upstream/" : "origin/") : "";
+          const name = `${remotePrefix}${g}/task-${String(i).padStart(4, "0")}`;
+          out.push({
+            name,
+            remote: isRemote,
+            oid: `10000000${String(i).padStart(8, "0")}`,
+            ...(!isRemote && i % 7 === 0 ? { upstream: `origin/${g}/task-${String(i).padStart(4, "0")}`, ahead: i % 4, behind: (i + 1) % 3 } : {}),
+            current: false,
+          });
+        }
+        return out;
+      }
+      const syntheticRefs = branchCount > 0 ? makeManyRefs(branchCount) : null;
+
       let stressEntriesCache = null;
       function getStressEntries() {
         if (!stressEntriesCache) {
@@ -220,8 +253,19 @@
         return { entries: stressEntriesCache, truncated: false };
       }
 
-      const grantedSet = new Set(authMode === "granted" ? ["deskmate", "stress-50k"] : []);
-      const dataStore = new Map([["selectedProject", initialProject]]);
+      const grantedSet = new Set(authMode === "granted" ? [projectId, "deskmate", "stress-50k", "empty-proj"] : []);
+      const dataStore = new Map();
+      if (withRecent) {
+        dataStore.set("viewState:preview", {
+          [sessionId]: {
+            updatedAt: Date.now(),
+            data: {
+              tab: "content", mdMode: "rendered", scrollTop: 0,
+              recentFiles: ["README.md", "docs/adr-022-打开中介与对话联动.md", "server/src/plugins/sdk-types.ts", "server/src/workspace/git.ts"],
+            },
+          },
+        });
+      }
       const settingsStore = { showIgnored: false, showHidden: true, wordWrap: false };
       const themeListeners = new Set();
       const settingsListeners = new Set();
@@ -263,23 +307,23 @@
       }
 
       function dispatchOpen(event) {
-        const wantsGit = event.target.kind === "gitDiff" || event.target.kind === "commit";
-        const targetPage = wantsGit ? "git" : "files";
-        if (targetPage !== currentPage && event.source !== "follow") {
-          currentPage = targetPage;
+        const targetView = event.target.kind === "commit" ? "git" : "preview";
+        if (targetView !== currentView && event.source !== "follow") {
+          currentView = targetView;
           pendingBufferedOpen = event;
           syncHostUI();
           void loadPage();
           return;
         }
-        if (openListeners.size === 0) {
-          pendingBufferedOpen = event;
-          return;
-        }
+        if (openListeners.size === 0) { pendingBufferedOpen = event; return; }
         for (const fn of openListeners) fn(event);
       }
 
       window.__DESKMATE_DEV_OPEN__ = dispatchOpen;
+      window.__DESKMATE_DEV_BROADCAST__ = (topic, data) => {
+        const set = msgListeners.get(topic);
+        if (set) for (const fn of set) fn(data);
+      };
       window.__DESKMATE_DEV_LAST_VIEW__ = () => lastBroadcastView;
       window.__DESKMATE_DEV_SET_VISIBLE__ = (v) => {
         pageVisible = Boolean(v);
@@ -290,22 +334,20 @@
         if (set) for (const fn of set) fn(notice);
       };
       window.__DESKMATE_DEV_CALLS__ = () => ({ ...callCounts });
-      window.__DESKMATE_DEV_RESET_CALLS__ = () => {
-        for (const k of Object.keys(callCounts)) callCounts[k] = 0;
-      };
 
       function createMockCtx() {
         const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
         return {
           id: "workspace",
-          apiVersion: "1.8.0",
+          apiVersion: "1.9.0",
+          view: { id: currentView, session: sessionId, project: projectId },
           api: {
-            version: "1.8.0",
+            version: "1.9.0",
             granted: { hosts: [], media: false, pet: false, systemMonitor: false, tools: true, workspace: { files: true, git: true } },
           },
           async open(target, opts = {}) {
             ensureGranted(target.project);
-            dispatchOpen({ target, source: opts.source === "follow" ? "follow" : "agent" });
+            dispatchOpen({ target, source: opts.source === "follow" ? "follow" : "user" });
             return target;
           },
           onOpen(fn) {
@@ -329,17 +371,12 @@
           },
           tools: { async register() {} },
           workspace: {
-            async projects() {
-              return [
-                { id: "deskmate", name: fixture.repoName || "deskmate" },
-                { id: "stress-50k", name: "50k-files-bench" },
-                { id: "private-docs", name: "private-docs（未授权）" },
-              ];
-            },
+            async projects() { return [{ id: projectId, name: fixture.repoName || projectId }]; },
             async request(project) { grantedSet.add(project); return true; },
             async list(project, dir) {
               callCounts.list++;
               ensureGranted(project);
+              if (project === "empty-proj") return { entries: [], truncated: false };
               if (project === "stress-50k") return dir === "" ? getStressEntries() : { entries: [], truncated: false };
               const hit = fixture.listings[dir];
               if (!hit) throw apiErr(40408, "err.workspace.notFound", { path: dir });
@@ -348,6 +385,7 @@
             async stat(project, paths) {
               ensureGranted(project);
               return paths.map((p) => {
+                if (p === ".") return { path: ".", kind: "dir", size: 0, mtimeMs: Date.now() };
                 const f = fixture.files[p];
                 if (!f) return { path: p, missing: true };
                 return { path: p, kind: "file", size: f.size, mtimeMs: Date.now() };
@@ -374,7 +412,6 @@
               if (!watchListeners.has(project)) watchListeners.set(project, new Set());
               const set = watchListeners.get(project);
               set.add(fn);
-              // 对齐真实宿主 sdk-workspace.ts：订上监听后异步发一条初始 resyncRequired
               if (grantedSet.has(project)) {
                 queueMicrotask(() => {
                   if (!set.has(fn)) return;
@@ -390,7 +427,7 @@
           git: {
             async repo(project) {
               ensureGranted(project);
-              if (project === "stress-50k") throw apiErr(42205, "err.git.notRepo");
+              if (project === "stress-50k" || project === "empty-proj") throw apiErr(42205, "err.git.notRepo");
               return fixture.git.repo;
             },
             async status(project) {
@@ -405,7 +442,11 @@
               const skip = opts.skip ?? 0;
               return fixture.git.log.slice(skip, skip + (opts.limit ?? 50));
             },
-            async refs(project) { callCounts.refs++; ensureGranted(project); return fixture.git.refs; },
+            async refs(project) {
+              callCounts.refs++;
+              ensureGranted(project);
+              return syntheticRefs ?? fixture.git.refs;
+            },
             async worktrees(project) { ensureGranted(project); return fixture.git.worktrees; },
             async stashes(project) { ensureGranted(project); return fixture.git.stashes; },
             async numstat(project, opts = {}) {
@@ -468,7 +509,7 @@
           const t = applyThemeToDoc(frame.contentDocument, currentScheme);
           for (const fn of themeListeners) fn(t);
         }
-        document.querySelectorAll("[data-page]").forEach((b) => b.classList.toggle("is-on", b.dataset.page === currentPage));
+        document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("is-on", b.dataset.view === currentView));
         document.querySelectorAll("[data-scheme]").forEach((b) => b.classList.toggle("is-on", b.dataset.scheme === currentScheme));
         document.querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("is-on", b.dataset.auth === authMode));
       }
@@ -477,18 +518,18 @@
       async function loadPage() {
         const seq = ++loadSeq;
         themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear(); watchListeners.clear();
-        const pageUrl = new URL(`../dist/ui/${currentPage}.html`, location.href);
-        const rawHtml = await fetch(`${pageUrl.href}?t=${Date.now()}`).then((r) => r.text());
+        const pageUrl = new URL(`../dist/ui/${currentView}.html?view=${encodeURIComponent(currentView)}&session=${encodeURIComponent(sessionId)}&project=${encodeURIComponent(projectId)}`, location.href);
+        const rawHtml = await fetch(`${pageUrl.origin}${pageUrl.pathname}?t=${Date.now()}`).then((r) => r.text());
         if (seq !== loadSeq) return;
 
         const nextFrame = document.createElement("iframe");
-        nextFrame.id = "frame"; nextFrame.title = "工作区插件预览";
+        nextFrame.id = "frame"; nextFrame.title = "工作区会话视图预览";
         panelEl.replaceChildren(nextFrame);
         frame = nextFrame;
 
         const doc = frame.contentDocument;
         if (!doc) return;
-        const baseTag = `<base href="${pageUrl.href}" />`;
+        const baseTag = `<base href="${pageUrl.origin}${pageUrl.pathname}" />`;
         const injectedHtml = rawHtml.includes("<head>")
           ? rawHtml.replace("<head>", `<head>\n    ${baseTag}`)
           : `${baseTag}\n${rawHtml}`;
@@ -499,38 +540,32 @@
         applyThemeToDoc(doc, currentScheme);
       }
 
-      document.querySelectorAll("[data-page]").forEach((b) => b.addEventListener("click", () => { currentPage = b.dataset.page; syncHostUI(); loadPage(); }));
+      document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { currentView = b.dataset.view; syncHostUI(); loadPage(); }));
       document.querySelectorAll("[data-scheme]").forEach((b) => b.addEventListener("click", () => { currentScheme = b.dataset.scheme; syncHostUI(); }));
       document.querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => {
         authMode = b.dataset.auth; grantedSet.clear();
-        if (authMode === "granted") { grantedSet.add("deskmate"); grantedSet.add("stress-50k"); }
+        if (authMode === "granted") { grantedSet.add(projectId); grantedSet.add("deskmate"); grantedSet.add("stress-50k"); }
         syncHostUI(); loadPage();
       }));
 
       document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
         const kind = b.dataset.open;
-        if (kind === "md") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "docs/adr-022-打开中介与对话联动.md" }, source: "agent" });
-        else if (kind === "line") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "server/src/plugins/plugin-workspace.ts", line: 60 }, source: "user" });
-        else if (kind === "follow") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "server/src/workspace/git.ts" }, source: "follow" });
-        else if (kind === "missing") dispatchOpen({ target: { kind: "file", project: "deskmate", path: "docs/nonexistent/ghost.md" }, source: "user" });
+        if (kind === "md") dispatchOpen({ target: { kind: "file", project: projectId, path: "docs/adr-022-打开中介与对话联动.md" }, source: "agent" });
+        else if (kind === "line") dispatchOpen({ target: { kind: "file", project: projectId, path: "server/src/plugins/plugin-workspace.ts", line: 60 }, source: "user" });
+        else if (kind === "follow") dispatchOpen({ target: { kind: "file", project: projectId, path: "server/src/workspace/git.ts" }, source: "follow" });
+        else if (kind === "missing") dispatchOpen({ target: { kind: "file", project: projectId, path: "docs/nonexistent/ghost.md" }, source: "user" });
         else if (kind === "diff") {
           const firstChanged = fixture.git.status.files[0]?.path || "README.md";
-          dispatchOpen({ target: { kind: "gitDiff", project: "deskmate", path: firstChanged }, source: "agent" });
+          dispatchOpen({ target: { kind: "gitDiff", project: projectId, path: firstChanged }, source: "agent" });
         } else if (kind === "commit") {
           const oid = fixture.git.log[1]?.oid || fixture.git.log[0]?.oid || "0000000";
-          dispatchOpen({ target: { kind: "commit", project: "deskmate", oid }, source: "user" });
+          dispatchOpen({ target: { kind: "commit", project: projectId, oid }, source: "user" });
         }
       }));
 
       setInterval(() => {
         const fn = frame.contentWindow?.__WORKSPACE_METRICS__;
-        const view = lastBroadcastView ? ` · view=${lastBroadcastView.path ?? lastBroadcastView.page}` : "";
-        if (typeof fn === "function") {
-          const m = fn();
-          metricsEl.textContent = `树 ${m.treeMountedRows}/${m.treeTotalRows} · 预览 ${m.previewMountedLines}/${m.previewTotalLines} · follow:${m.followMode}${view}`;
-        } else {
-          metricsEl.textContent = view ? view.slice(3) : "";
-        }
+        if (typeof fn === "function") metricsEl.textContent = JSON.stringify(fn());
       }, 500);
 
       syncHostUI();

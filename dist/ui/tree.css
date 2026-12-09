@@ -1,0 +1,192 @@
+/* ==========================================================================
+   文件树视图（tree.html）：单行 28px 顶栏、24px 虚拟行、缩进参考线与响应式中间截断
+   ========================================================================== */
+
+.tree-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+
+.tree-bar {
+  height: 28px;
+  padding: 0 5px;
+  gap: 3px;
+}
+
+.tree-shell.is-wide-short .tree-filter-box {
+  max-width: 320px;
+}
+
+.tree-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  padding: 3px 4px;
+}
+
+.tree-row {
+  position: relative;
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 12px;
+  border-radius: var(--r-sm);
+  padding-right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tree-row:hover { background: var(--secondary); }
+.tree-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.tree-row.is-selected { background: var(--primary-soft); }
+.tree-row.is-active-file {
+  background: var(--primary-soft);
+  font-weight: 600;
+}
+.tree-row.is-active-file::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+.tree-row.is-ignored { color: var(--muted-foreground); opacity: 0.72; }
+.tree-row.is-notice {
+  cursor: default;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-style: italic;
+}
+.tree-row.is-notice:hover { background: transparent; }
+
+/* 纯 CSS 垂直缩进参考线（12px 步进，零多余 DOM） */
+.tree-guides {
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 6px,
+    var(--guide-line) 6px,
+    var(--guide-line) 7px,
+    transparent 7px,
+    transparent 12px
+  );
+}
+
+/* 跟随文件柔闪（只动 opacity；reduced-motion 退为静态强调边） */
+.tree-row.is-follow-flash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-sm);
+  background: var(--primary-flash);
+  pointer-events: none;
+  animation: tree-row-flash var(--m-flash) var(--m-ease) forwards;
+}
+@keyframes tree-row-flash {
+  0% { opacity: 0; }
+  24% { opacity: 1; }
+  70% { opacity: 0.8; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-row.is-follow-flash::before { opacity: 0.65; }
+}
+
+.tree-chev {
+  width: 12px;
+  height: 12px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: transform var(--m-fast) var(--m-ease);
+}
+.tree-chev.is-open { transform: rotate(90deg); }
+.tree-chev-pad { width: 12px; flex-shrink: 0; }
+.tree-ic { color: var(--muted-foreground); flex-shrink: 0; }
+.tree-ic.is-dir { color: var(--primary); }
+
+/* 响应式中间截断文件名：head 弹性省略、tail 固定保留扩展名 */
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  overflow: hidden;
+}
+.tree-name-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-name-tail {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.tree-name-plain {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-loading { margin-left: auto; color: var(--muted-foreground); font-size: 11px; flex-shrink: 0; }
+.tree-badge { margin-left: auto; font-size: 10.5px; font-weight: 700; padding-left: 4px; flex-shrink: 0; }
+.tree-dirty-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; padding-left: 4px; }
+.tree-dirty-count { font-size: 10px; font-weight: 600; }
+.tree-dirty-dot { width: 5px; height: 5px; border-radius: 999px; flex-shrink: 0; }
+.dot-ok { background: var(--ok); }
+.dot-warn { background: var(--warn); }
+.dot-danger { background: var(--destructive); }
+
+.tree-foot {
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-shell.is-compact-h .tree-foot { display: none; }
+
+/* 加载态骨架行（替代白屏） */
+.skel-tree {
+  flex: 1;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skel-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 18px;
+}

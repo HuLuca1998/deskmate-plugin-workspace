@@ -1,4 +1,4 @@
-/** 通用格式化与路径小工具（纯函数，无 DOM 依赖）。 */
+/** 通用格式化、数量胶囊与路径小工具（纯函数，无 DOM 依赖）。 */
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif"]);
 /** 返回小写扩展名（含点），无扩展名返回空串。 */
 export function fileExt(filePath) {
@@ -24,6 +24,43 @@ export function baseName(relPath) {
     const clean = normalizeRelPath(relPath);
     const idx = clean.lastIndexOf("/");
     return idx < 0 ? clean : clean.slice(idx + 1);
+}
+/**
+ * 全插件统一的数量格式化：
+ * - 普通分组真实计数：超出上限（默认 999）写 "999+"，目录改动角标传 cap: 99 写 "99+"；
+ * - 筛选中：传入 total 输出 "M / N"；
+ * - 分页未加载完的提交列表：partial: true 输出 "最近 N 条"，不冒充总数。
+ */
+export function formatCount(count, opts) {
+    const cap = opts?.cap !== undefined && opts.cap > 0 ? Math.floor(opts.cap) : 999;
+    const clamp = (raw) => {
+        const n = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+        return n > cap ? `${cap}+` : String(n);
+    };
+    const primary = clamp(count);
+    if (opts?.total !== undefined) {
+        return `${primary} / ${clamp(opts.total)}`;
+    }
+    if (opts?.partial) {
+        return `最近 ${primary} 条`;
+    }
+    return primary;
+}
+/**
+ * 把文件名拆成「可缩略前半段 + 固定后缀/尾部」，供 CSS 实现响应式中间截断：
+ * 窄列下 "very-long-service-controller.test.ts" 截成 "very-long-ser….test.ts"，保留扩展名可辨识。
+ */
+export function splitFileNameForEllipsis(name) {
+    if (name.length <= 12)
+        return { head: name, tail: "" };
+    // 优先保留完整复合后缀（如 .test.ts / .d.ts / .module.css），长度上限 10
+    const tailMatch = /(\.[a-z0-9]{1,6}){1,2}$/i.exec(name);
+    if (tailMatch && tailMatch[0].length <= 10 && name.length - tailMatch[0].length >= 6) {
+        const tail = tailMatch[0];
+        return { head: name.slice(0, name.length - tail.length), tail };
+    }
+    // 无扩展名但很长时保留最后 4 个字符
+    return { head: name.slice(0, name.length - 4), tail: name.slice(-4) };
 }
 /** 把项目内相对路径拆成可点击的面包屑段列表。 */
 export function buildBreadcrumbs(relPath) {
