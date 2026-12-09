@@ -1,3 +1,10 @@
+/**
+ * 文件树与 Git 引用树共用的纯逻辑基元：
+ * - 固定行高虚拟窗口计算（computeVirtualWindow）；
+ * - 按 `/` 分段的路径前缀树构造、单孩子目录链合并、叶子统计（buildPathTrie / compactTrieChain）；
+ * - 键盘树导航（computeTreeKeyAction）；
+ * - 懒加载项目文件树存储（FileTreeStore）与 .gitignore 规则解析。
+ */
 import type { WorkspaceEntry, WorkspaceInvalidation, WorkspaceListing } from "../sdk/deskmate.ts";
 import { normalizeRelPath, parentDir } from "./format.ts";
 import type { FileGitDecoration, GitTone } from "./git-status.ts";
@@ -41,6 +48,148 @@ export function isPathIgnoredByRules(relPath: string, isDir: boolean, rules: rea
   return ignored;
 }
 
+export interface VirtualWindow { start: number; end: number; totalHeight: number; offsetY: number; }
+
+/** 计算固定行高虚拟列表的可见切片，保证同屏 DOM 行数严格受控。 */
+export function computeVirtualWindow(
+  totalCount: number, scrollTop: number, viewportHeight: number, rowHeight: number, overscan = 4,
+): VirtualWindow {
+  if (totalCount <= 0 || rowHeight <= 0) return { start: 0, end: 0, totalHeight: 0, offsetY: 0 };
+  const rawStart = Math.floor(Math.max(0, scrollTop) / rowHeight);
+  const visible = Math.ceil(Math.max(rowHeight, viewportHeight) / rowHeight);
+  const start = Math.max(0, Math.min(totalCount, rawStart - overscan));
+  const end = Math.min(totalCount, rawStart + visible + overscan);
+  return { start, end, totalHeight: totalCount * rowHeight, offsetY: start * rowHeight };
+}
+
+/** 路径前缀树节点：供 Git 分支树等按 `/` 分段的层次树复用。 */
+export interface PathTrieNode<T> {
+  id: string;
+  name: string;
+  leaves: T[];
+  children: Map<string, PathTrieNode<T>>;
+  leafCount: number;
+}
+
+/** 把按 `/` 分段的条目插入路径前缀树，并自底向上汇总每个目录的真实叶子数。 */
+export function buildPathTrie<T>(
+  prefix: string,
+  items: readonly T[],
+  getSegments: (item: T) => readonly string[],
+): PathTrieNode<T> {
+  const root: PathTrieNode<T> = { id: prefix, name: "", leaves: [], children: new Map(), leafCount: 0 };
+  for (const item of items) {
+    const segs = getSegments(item);
+    let cur = root;
+    let acc = "";
+    for (let i = 0; i < segs.length - 1; i++) {
+      const seg = segs[i] ?? "";
+      if (!seg) continue;
+      acc = acc ? `${acc}/${seg}` : seg;
+      let next = cur.children.get(seg);
+      if (!next) {
+        next = { id: `${prefix}:${acc}`, name: seg, leaves: [], children: new Map(), leafCount: 0 };
+        cur.children.set(seg, next);
+      }
+      cur = next;
+    }
+    cur.leaves.push(item);
+  }
+  const countLeaves = (node: PathTrieNode<T>): number => {
+    let total = node.leaves.length;
+    for (const child of node.children.values()) total += countLeaves(child);
+    node.leafCount = total;
+    return total;
+  };
+  countLeaves(root);
+  return root;
+}
+
+/**
+ * 单孩子目录链合并：当一个目录没有直接叶子且只有一个子目录时，连成一行（如 `feat/login/oauth`）。
+ * 与文件树的单子目录连行遵循同一条规则，返回终点节点、拼接名及沿途所有节点 ID。
+ */
+export function compactTrieChain<T>(start: PathTrieNode<T>): {
+  node: PathTrieNode<T>;
+  label: string;
+  compactIds: string[];
+} {
+  let node = start;
+  let label = start.name;
+  const compactIds = [start.id];
+  while (node.leaves.length === 0 && node.children.size === 1) {
+    const onlyChild = node.children.values().next().value;
+    if (!onlyChild) break;
+    node = onlyChild;
+    label = `${label}/${node.name}`;
+    compactIds.push(node.id);
+  }
+  return { node, label, compactIds };
+}
+
+/** 树行通用键盘导航接口：文件树与 Git 引用树共用同一套方向键与回车规则。 */
+export interface NavigableTreeRow {
+  depth: number;
+  expandable: boolean;
+  expanded: boolean;
+  interactive: boolean;
+}
+
+export type TreeKeyAction =
+  | { type: "focus"; index: number }
+  | { type: "expand"; index: number }
+  | { type: "collapse"; index: number }
+  | { type: "activate"; index: number }
+  | null;
+
+export function computeTreeKeyAction(
+  rows: readonly NavigableTreeRow[],
+  activeIndex: number,
+  key: string,
+): TreeKeyAction {
+  const cur = rows[activeIndex];
+  if (!cur) return null;
+  const findStep = (start: number, delta: number): number => {
+    for (let i = start + delta; i >= 0 && i < rows.length; i += delta) {
+      if (rows[i]?.interactive) return i;
+    }
+    return -1;
+  };
+  if (key === "ArrowDown") {
+    const next = findStep(activeIndex, 1);
+    return next >= 0 ? { type: "focus", index: next } : null;
+  }
+  if (key === "ArrowUp") {
+    const prev = findStep(activeIndex, -1);
+    return prev >= 0 ? { type: "focus", index: prev } : null;
+  }
+  if (key === "Home") {
+    const first = findStep(-1, 1);
+    return first >= 0 ? { type: "focus", index: first } : null;
+  }
+  if (key === "End") {
+    const last = findStep(rows.length, -1);
+    return last >= 0 ? { type: "focus", index: last } : null;
+  }
+  if (key === "ArrowRight") {
+    if (cur.expandable && !cur.expanded) return { type: "expand", index: activeIndex };
+    if (cur.expandable && cur.expanded) {
+      const next = findStep(activeIndex, 1);
+      return next >= 0 ? { type: "focus", index: next } : null;
+    }
+    return null;
+  }
+  if (key === "ArrowLeft") {
+    if (cur.expandable && cur.expanded) return { type: "collapse", index: activeIndex };
+    for (let i = activeIndex - 1; i >= 0; i--) {
+      if (rows[i]!.interactive && rows[i]!.depth < cur.depth) return { type: "focus", index: i };
+    }
+    return null;
+  }
+  if (key === "Enter" || key === " ") return { type: "activate", index: activeIndex };
+  return null;
+}
+
 export interface FlatTreeRow {
   path: string;
   name: string;
@@ -69,19 +218,6 @@ export interface FlattenOptions {
 }
 
 export interface InvalidationPlan { reloadDirs: string[]; reloadOpenFile: boolean; reloadGit: boolean; }
-export interface VirtualWindow { start: number; end: number; totalHeight: number; offsetY: number; }
-
-/** 计算固定行高虚拟列表的可见切片，保证同屏 DOM 行数严格受控。 */
-export function computeVirtualWindow(
-  totalCount: number, scrollTop: number, viewportHeight: number, rowHeight: number, overscan = 4,
-): VirtualWindow {
-  if (totalCount <= 0 || rowHeight <= 0) return { start: 0, end: 0, totalHeight: 0, offsetY: 0 };
-  const rawStart = Math.floor(Math.max(0, scrollTop) / rowHeight);
-  const visible = Math.ceil(Math.max(rowHeight, viewportHeight) / rowHeight);
-  const start = Math.max(0, Math.min(totalCount, rawStart - overscan));
-  const end = Math.min(totalCount, rawStart + visible + overscan);
-  return { start, end, totalHeight: totalCount * rowHeight, offsetY: start * rowHeight };
-}
 
 /** 纯逻辑文件树状态：懒加载目录缓存、预计算忽略集合、局部展开折叠、紧凑目录链与失效规划。 */
 export class FileTreeStore {

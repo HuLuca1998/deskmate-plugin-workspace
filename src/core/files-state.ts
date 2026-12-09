@@ -1,5 +1,5 @@
 /**
- * 文件页纯逻辑状态与辅助计算（无 DOM 依赖，可独立单测）。
+ * 文件树与预览页共用的纯逻辑辅助计算（无 DOM 依赖，可独立单测）。
  */
 import type { WorkspaceEntry } from "../sdk/deskmate.ts";
 import { isPreviewImage } from "./format.ts";
@@ -7,51 +7,7 @@ import { computeLineStates, detectLanguage, type LanguageId } from "./highlight.
 import { exceedsRichPreviewLimit } from "./markdown.ts";
 import type { FlatTreeRow } from "./tree.ts";
 
-export const TREE_MIN_WIDTH = 180;
-export const TREE_MAX_WIDTH = 360;
-export const TREE_DEFAULT_WIDTH = 240;
 export const SIBLING_MENU_LIMIT = 120;
-export const PROJECT_UI_STATE_KEY = "workspaceUiState";
-
-export interface PersistedProjectUi {
-  treeWidth?: number;
-  treeOpen?: boolean;
-  expanded?: string[];
-  lastFile?: string;
-}
-
-/** 校验 ctx.data 读出的按项目 UI 记忆（硬规矩 4：存盘数据当 unknown 逐项检查）。 */
-export function readProjectUiState(raw: unknown, projectId: string): PersistedProjectUi {
-  if (!raw || typeof raw !== "object") return {};
-  const entry = (raw as Record<string, unknown>)[projectId];
-  if (!entry || typeof entry !== "object") return {};
-  const o = entry as Record<string, unknown>;
-  const out: PersistedProjectUi = {};
-  if (typeof o.treeWidth === "number" && Number.isFinite(o.treeWidth)) {
-    out.treeWidth = clampTreeWidth(o.treeWidth, 0);
-  }
-  if (typeof o.treeOpen === "boolean") out.treeOpen = o.treeOpen;
-  if (Array.isArray(o.expanded)) {
-    out.expanded = o.expanded.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 200);
-  }
-  if (typeof o.lastFile === "string" && o.lastFile.length > 0) out.lastFile = o.lastFile;
-  return out;
-}
-
-export function mergeProjectUiState(
-  raw: unknown,
-  projectId: string,
-  patch: PersistedProjectUi,
-): Record<string, PersistedProjectUi> {
-  const base: Record<string, PersistedProjectUi> = {};
-  if (raw && typeof raw === "object") {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (v && typeof v === "object") base[k] = readProjectUiState({ [k]: v }, k);
-    }
-  }
-  base[projectId] = { ...base[projectId], ...patch };
-  return base;
-}
 
 export type TreeItemIconKind =
   | "folder"
@@ -74,19 +30,14 @@ export interface FilteredSiblingList {
   truncated: boolean;
 }
 
-/** 根据拖拽水平偏移（树在右侧，向左拖变宽）裁剪文件树面板宽度至 [180, 360]。 */
-export function clampTreeWidth(startWidth: number, deltaX: number): number {
-  return Math.max(TREE_MIN_WIDTH, Math.min(TREE_MAX_WIDTH, startWidth + deltaX));
-}
-
-/** 计算面包屑同级弹层的水平左坐标，保证不超出视口左右边界。 */
+/** 计算弹层的水平左坐标，保证不超出视口左右边界。 */
 export function clampPopoverLeft(
   anchorLeft: number,
   viewportWidth: number,
-  popoverWidth = 240,
+  popoverWidth = 220,
   margin = 8,
 ): number {
-  return Math.max(margin, Math.min(viewportWidth - popoverWidth, anchorLeft));
+  return Math.max(margin, Math.min(viewportWidth - popoverWidth - margin, anchorLeft));
 }
 
 /** 根据行类型、展开状态与路径推导应显示的图标类别。 */
@@ -96,14 +47,6 @@ export function classifyTreeItemIcon(
   if (row.kind === "dir") return row.expanded ? "folder-open" : "folder";
   if (isPreviewImage(row.path)) return "file-image";
   return detectLanguage(row.path) === "plain" ? "file" : "file-code";
-}
-
-/** 首次进入项目时优先选 README，其次选第一个普通文件。 */
-export function pickInitialFile(rows: readonly FlatTreeRow[]): FlatTreeRow | undefined {
-  return (
-    rows.find((r) => r.kind === "file" && /^readme/i.test(r.name)) ??
-    rows.find((r) => r.kind === "file")
-  );
 }
 
 /** 过滤面包屑同级菜单项（隐藏 .git 目录并按上限截断）。 */

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenTarget } from "../sdk/deskmate.ts";
-import { agentTools, readView, type ViewState } from "./agent-tools.ts";
+import { agentTools, readViewReport, SessionViewRegistry } from "./agent-tools.ts";
 
-function setup(view?: ViewState, fail?: unknown) {
+function setup(registry = new SessionViewRegistry(), fail?: unknown) {
   const opened: { target: OpenTarget; session: string | undefined }[] = [];
   const tools = agentTools({
     open: async (target, session) => {
@@ -12,11 +12,11 @@ function setup(view?: ViewState, fail?: unknown) {
       return "path" in target ? { ...target, path: target.path.replace("/root/", "") } : target;
     },
     exists: async (_project, path) => (path.includes("gone") ? false : path.includes("unknown") ? undefined : true),
-    view: () => view,
+    view: (session) => registry.get(session),
   });
   const run = (name: string, args: Record<string, unknown>, origin: { session: string; project: string } | null = { session: "s1", project: "p" }) =>
     tools.find((t) => t.name === name)?.run(args, origin ? { origin } : {});
-  return { tools, opened, run };
+  return { tools, opened, run, registry };
 }
 
 test("工具名合法、都写了说明，只有 current_view 是只读", () => {
@@ -41,7 +41,6 @@ test("open_file：用调用来处的项目和对话，行号只收正整数，�
     { target: { kind: "file", project: "p", path: "c.ts", line: 3 }, session: "s1" },
     { target: { kind: "file", project: "p", path: "d.ts" }, session: "s1" },
   ]);
-  // 文件不在：照实说，不说「已经给主人看了」；查不了的照常算开了
   assert.match(String(await s.run("open_file", { path: "gone.md" })), /There is no file at gone\.md/);
   assert.match(String(await s.run("open_file", { path: "unknown.md" })), /Shown to the owner/);
   assert.match(String(await s.run("open_file", {})), /Give the file's path/);
@@ -68,12 +67,46 @@ test("show_changes、show_commit：变成 gitDiff、commit 目标；提交号不
   ]);
 });
 
-test("current_view：没开着说没有；别的项目的带一句提醒；页面报来的状态逐项检查", () => {
-  assert.match(String(setup().run("current_view", {})), /no file open/);
-  const view = readView({ page: "files", project: "p", path: "a.md", lines: [3, 40], selection: "x".repeat(5000), junk: 1 });
-  assert.deepEqual(view, { page: "files", project: "p", path: "a.md", lines: [3, 40], selection: "x".repeat(4000) });
-  assert.deepEqual(setup(view).run("current_view", {}), view);
-  assert.ok((setup(view).run("current_view", {}, { session: "s", project: "other" }) as { note?: string }).note);
-  for (const bad of [null, {}, { page: "x", project: "p" }, { page: "files" }]) assert.equal(readView(bad), undefined);
-  assert.equal(readView({ page: "git", project: "p", lines: [0, 2] })?.lines, undefined);
+test("current_view 按对话 session 隔离，绝不串对话，并按选区与视图优先级返回", () => {
+  const reg = new SessionViewRegistry();
+  const s = setup(reg);
+  assert.match(String(s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
+
+  // 对话 s1 打开了预览，对话 s2 打开了 Git
+  reg.update(readViewReport({ session: "s1", view: "tree", project: "p", active: true, path: "src" }));
+  reg.update(readViewReport({ session: "s1", view: "preview", project: "p", active: true, path: "a.md", lines: [3, 40], selection: "x".repeat(5000) }));
+  reg.update(readViewReport({ session: "s2", view: "git", project: "p2", active: true, commitOid: "abc1234" }));
+
+  const v1 = s.run("current_view", {}, { session: "s1", project: "p" });
+  assert.deepEqual(v1, {
+    session: "s1", view: "preview", project: "p", path: "a.md", lines: [3, 40], selection: "x".repeat(4000),
+  });
+  const v2 = s.run("current_view", {}, { session: "s2", project: "p2" });
+  assert.deepEqual(v2, { session: "s2", view: "git", project: "p2", commitOid: "abc1234" });
+
+  // 关闭 s1 的预览视图后自动回落到 tree，再关闭 tree 后恢复为空
+  reg.update(readViewReport({ session: "s1", view: "preview", active: false }));
+  assert.deepEqual(s.run("current_view", {}, { session: "s1", project: "p" }), {
+    session: "s1", view: "tree", project: "p", path: "src",
+  });
+  reg.update(readViewReport({ session: "s1", view: "tree", active: false }));
+  assert.match(String(s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
+
+  // 非法上报一律丢弃
+  for (const bad of [null, {}, { session: "s1", view: "unknown", project: "p" }, { session: "s1", view: "preview" }]) {
+    assert.equal(readViewReport(bad), undefined);
+  }
+  assert.equal(readViewReport({ session: "s1", view: "preview", project: "p", lines: [0, 2] })?.lines, undefined);
+});
+
+test("SessionViewRegistry 超过 50 个对话时自动淘汰最旧记录", () => {
+  const reg = new SessionViewRegistry();
+  for (let i = 1; i <= 55; i++) {
+    reg.update({ session: `s${i}`, view: "preview", project: "p", active: true, path: `f${i}.ts` }, i * 100);
+  }
+  assert.equal(reg.size(), 50);
+  assert.equal(reg.get("s1"), undefined);
+  assert.equal(reg.get("s5"), undefined);
+  assert.equal(reg.get("s6")?.path, "f6.ts");
+  assert.equal(reg.get("s55")?.path, "f55.ts");
 });

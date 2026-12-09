@@ -1,5 +1,5 @@
 /**
- * Deskmate 插件接口 1.8.0 类型定义与连接桥。
+ * Deskmate 插件接口 1.9.0 类型定义与连接桥。
  * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
  */
 
@@ -168,6 +168,13 @@ export interface ToolCallInfo {
   origin?: { session: string; project: string };
 }
 
+/** 对话工作台里的视图页面：自己是哪个视图、属于哪个对话和项目（插件接口 1.9） */
+export interface ViewContext {
+  id: string;
+  session: string;
+  project: string;
+}
+
 export interface PluginToolSpec {
   name: string;
   title?: string;
@@ -178,7 +185,9 @@ export interface PluginToolSpec {
 }
 
 export interface PluginContext {
-  /** 请宿主把目标开到对话右边；file、gitDiff 的 path 可给项目根里的绝对路径，回来的是转好的目标 */
+  /** 只有会话插件的视图页面有；后台、设置页里是 undefined */
+  view?: ViewContext | undefined;
+  /** 请宿主把目标开到对应对话的工作台视图里；file、gitDiff 的 path 可给项目根里的绝对路径，回来的是转好的目标 */
   open(target: OpenTarget, opts?: { session?: string; source?: "agent" | "follow" }): Promise<OpenTarget>;
   /** 只在页面里有：宿主交来要打开的目标 */
   onOpen(fn: (event: OpenEvent) => void): () => void;

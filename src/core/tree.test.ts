@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { classifyGitStatus } from "./git-status.ts";
 import {
+  buildPathTrie,
+  compactTrieChain,
+  computeTreeKeyAction,
   computeVirtualWindow,
   FileTreeStore,
   isPathIgnoredByRules,
@@ -299,5 +302,38 @@ describe("虚拟窗口预算（5 万文件）", () => {
     assert.equal(winMid.start, 24_996);
     assert.equal(winMid.offsetY, 24_996 * 26);
     assert.ok(winMid.end - winMid.start <= 60, `got ${winMid.end - winMid.start}`);
+  });
+});
+
+describe("共用路径前缀树与键盘树导航基元", () => {
+  it("buildPathTrie 与 compactTrieChain 准确统计叶子数、合并纯单子目录链，但含直接叶子时不合并", () => {
+    const trie = buildPathTrie("local", ["a/b/c/x", "a/b/c/y", "top"], (s) => s.split("/"));
+    assert.equal(trie.leafCount, 3);
+    const aNode = trie.children.get("a")!;
+    const comp = compactTrieChain(aNode);
+    assert.equal(comp.label, "a/b/c");
+    assert.deepEqual(comp.compactIds, ["local:a", "local:a/b", "local:a/b/c"]);
+    assert.equal(comp.node.leafCount, 2);
+
+    // 某目录既有直接叶子（p/leaf）又有唯一子目录（p/sub/x）时，绝不能跳过 p 合并，否则 p/leaf 会丢失
+    const mixed = buildPathTrie("local", ["p/leaf", "p/sub/x"], (s) => s.split("/"));
+    const pNode = mixed.children.get("p")!;
+    const mixedComp = compactTrieChain(pNode);
+    assert.equal(mixedComp.label, "p");
+    assert.deepEqual(mixedComp.compactIds, ["local:p"]);
+  });
+
+  it("computeTreeKeyAction 处理上下跳过提示行、左右收展与回跳父级、回车激活", () => {
+    const rows = [
+      { depth: 0, expandable: true, expanded: true, interactive: true },
+      { depth: 1, expandable: false, expanded: false, interactive: false }, // notice
+      { depth: 1, expandable: false, expanded: false, interactive: true },
+      { depth: 0, expandable: true, expanded: false, interactive: true },
+    ];
+    assert.deepEqual(computeTreeKeyAction(rows, 0, "ArrowDown"), { type: "focus", index: 2 });
+    assert.deepEqual(computeTreeKeyAction(rows, 2, "ArrowLeft"), { type: "focus", index: 0 });
+    assert.deepEqual(computeTreeKeyAction(rows, 0, "ArrowLeft"), { type: "collapse", index: 0 });
+    assert.deepEqual(computeTreeKeyAction(rows, 3, "ArrowRight"), { type: "expand", index: 3 });
+    assert.deepEqual(computeTreeKeyAction(rows, 2, "Enter"), { type: "activate", index: 2 });
   });
 });

@@ -1,9 +1,43 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildBreadcrumbs, formatApiError, formatBytes, formatRelativeTime, isPreviewImage } from "./format.ts";
+import {
+  buildBreadcrumbs,
+  formatApiError,
+  formatBytes,
+  formatCount,
+  formatRelativeTime,
+  isPreviewImage,
+  splitFileNameForEllipsis,
+} from "./format.ts";
 import { readSettings } from "./settings.ts";
 
 describe("format 与 settings 工具函数", () => {
+  it("formatCount 统一处理分组真数、999+/99+ 上限、筛选 M/N 与部分加载最近 N 条", () => {
+    assert.equal(formatCount(0), "0");
+    assert.equal(formatCount(-5), "0");
+    assert.equal(formatCount(42), "42");
+    assert.equal(formatCount(999), "999");
+    assert.equal(formatCount(1000), "999+");
+    assert.equal(formatCount(99, { cap: 99 }), "99");
+    assert.equal(formatCount(100, { cap: 99 }), "99+");
+    assert.equal(formatCount(8, { total: 120 }), "8 / 120");
+    assert.equal(formatCount(12, { total: 2400 }), "12 / 999+");
+    assert.equal(formatCount(50, { partial: true }), "最近 50 条");
+    assert.equal(formatCount(1500, { partial: true }), "最近 999+ 条");
+  });
+
+  it("splitFileNameForEllipsis 为超长文件名保留扩展名或尾部，短文件名不拆分", () => {
+    assert.deepEqual(splitFileNameForEllipsis("index.ts"), { head: "index.ts", tail: "" });
+    assert.deepEqual(splitFileNameForEllipsis("very-long-service-controller.test.ts"), {
+      head: "very-long-service-controller",
+      tail: ".test.ts",
+    });
+    assert.deepEqual(splitFileNameForEllipsis("DockerfileProductionRelease"), {
+      head: "DockerfileProductionRel",
+      tail: "ease",
+    });
+  });
+
   it("buildBreadcrumbs 拆出每段路径与父目录", () => {
     const segs = buildBreadcrumbs("src/core/tree.ts");
     assert.deepEqual(segs, [

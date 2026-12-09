@@ -1,8 +1,8 @@
 {
   "name": "@deskmate-plugins/workspace",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Deskmate 工作区插件只读版：文件树、代码与图片预览、Git 状态、行内 Diff 与提交历史",
+  "description": "Deskmate 会话工作台只读插件：文件树、预览、Git 分支树与提交历史三视图",
   "type": "module",
   "license": "MIT",
   "scripts": {

@@ -1,14 +1,15 @@
-import { agentTools, readView, type ViewState } from "./core/agent-tools.ts";
+import { agentTools, readViewReport, SessionViewRegistry } from "./core/agent-tools.ts";
+import { VIEW_REPORT_TOPIC } from "./core/session-state.ts";
 import type { PluginContext } from "./sdk/deskmate.ts";
 
 /**
- * 后台：给 agent 登记工具（Deskmate adr-022 §4）。页面开着时把「主人正在看什么」报过来（主题 view），
- * 页面全关了就清掉：current_view 不拿过期的状态骗模型。
+ * 后台：给 agent 登记工作台联动工具（Deskmate adr-022 & adr-023）。
+ * 按对话 session 分别记录各个视图页面报来的状态，current_view 只回答调用它的那个对话。
  */
 export async function activate(ctx: PluginContext): Promise<void> {
-  let view: ViewState | undefined;
-  ctx.onMessage("view", (data) => {
-    view = readView(data);
+  const registry = new SessionViewRegistry();
+  ctx.onMessage(VIEW_REPORT_TOPIC, (data) => {
+    registry.update(readViewReport(data));
   });
   await ctx.tools.register(
     agentTools({
@@ -18,7 +19,7 @@ export async function activate(ctx: PluginContext): Promise<void> {
           ([stat]) => (stat ? !("missing" in stat) : undefined),
           () => undefined,
         ),
-      view: () => view,
+      view: (session) => registry.get(session),
     }),
   );
 }
