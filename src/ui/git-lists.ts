@@ -1,7 +1,7 @@
 import { baseName, formatRelativeTime, parentDir, shortOid } from "../core/format.ts";
 import type { BranchSummary, ChangeItem, ClassifiedGitStatus } from "../core/git-status.ts";
 import {
-  describeUpstream, formatWorktreeSummary, isCurrentWorktree, partitionRefs, type SelectedDiffTarget,
+  describeUpstream, formatWorktreeSummary, partitionRefs, type SelectedDiffTarget,
 } from "../core/git-view.ts";
 import type { WorkspaceCommit, WorkspaceRef, WorkspaceRepo, WorkspaceStash, WorkspaceWorktree } from "../sdk/deskmate.ts";
 import { el, icon, iconButton } from "./icons.ts";
@@ -255,15 +255,15 @@ export function renderLocalMeta(
   if (opts.wtError) wtGroup.appendChild(el("div", "ref-empty tone-danger", `读取失败：${opts.wtError}`));
   else if (opts.worktrees.length === 0) wtGroup.appendChild(el("div", "ref-empty", "无工作树信息"));
   else for (const wt of opts.worktrees) {
-    const cur = isCurrentWorktree(wt, opts.repo?.root);
+    const cur = wt.current;
     const summary = formatWorktreeSummary(wt);
     const row = el("div", `ref-row is-multi${cur ? " is-current" : ""}`);
     const top = el("div", "ref-row-top");
     top.appendChild(el("span", "ref-name mono", summary.title));
     if (cur) top.appendChild(el("span", "ref-tag is-primary", "当前"));
     else if (summary.flags.length) top.appendChild(el("span", "ref-tag tone-warn", summary.flags.join(" · ")));
-    const sub = el("div", "ref-sub mono", wt.path);
-    sub.title = wt.path;
+    const sub = el("div", "ref-sub mono", wt.name);
+    sub.title = wt.name;
     row.append(top, sub);
     wtGroup.appendChild(row);
   }

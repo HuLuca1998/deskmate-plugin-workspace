@@ -186,10 +186,6 @@ const toplevel = revLines[0] ?? REPO_ROOT;
 const gitDir = revLines[1] ?? path.join(REPO_ROOT, ".git");
 const commonDir = revLines[2] ?? gitDir;
 const repo = {
-  root: REPO_ROOT,
-  toplevel,
-  gitDir,
-  commonDir,
   subdir: toplevel !== REPO_ROOT,
   linked: gitDir !== commonDir,
 };
@@ -300,7 +296,8 @@ let curWt: Record<string, unknown> | undefined;
 for (const f of wtFields) {
   if (f.startsWith("worktree ")) {
     curWt = {
-      path: f.slice(9),
+      name: path.basename(f.slice(9)),
+      current: f.slice(9) === toplevel,
       detached: false,
       bare: false,
       locked: false,

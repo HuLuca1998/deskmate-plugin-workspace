@@ -1,5 +1,5 @@
 import { baseName, formatRelativeTime, parentDir, shortOid } from "../core/format.js";
-import { describeUpstream, formatWorktreeSummary, isCurrentWorktree, partitionRefs, } from "../core/git-view.js";
+import { describeUpstream, formatWorktreeSummary, partitionRefs, } from "../core/git-view.js";
 import { el, icon, iconButton } from "./icons.js";
 import { buildStateView } from "./project-bar.js";
 import { VirtualList } from "./virtual-list.js";
@@ -237,7 +237,7 @@ export function renderLocalMeta(container, opts) {
         wtGroup.appendChild(el("div", "ref-empty", "无工作树信息"));
     else
         for (const wt of opts.worktrees) {
-            const cur = isCurrentWorktree(wt, opts.repo?.root);
+            const cur = wt.current;
             const summary = formatWorktreeSummary(wt);
             const row = el("div", `ref-row is-multi${cur ? " is-current" : ""}`);
             const top = el("div", "ref-row-top");
@@ -246,8 +246,8 @@ export function renderLocalMeta(container, opts) {
                 top.appendChild(el("span", "ref-tag is-primary", "当前"));
             else if (summary.flags.length)
                 top.appendChild(el("span", "ref-tag tone-warn", summary.flags.join(" · ")));
-            const sub = el("div", "ref-sub mono", wt.path);
-            sub.title = wt.path;
+            const sub = el("div", "ref-sub mono", wt.name);
+            sub.title = wt.name;
             row.append(top, sub);
             wtGroup.appendChild(row);
         }

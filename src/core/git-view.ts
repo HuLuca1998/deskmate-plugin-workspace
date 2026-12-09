@@ -172,13 +172,6 @@ export function formatWorktreeSummary(wt: WorkspaceWorktree): WorktreeSummary {
   return { title, flags };
 }
 
-/** 判断工作树是否为当前打开的仓库工作树。 */
-export function isCurrentWorktree(wt: WorkspaceWorktree, repoRoot: string | undefined): boolean {
-  if (!repoRoot) return false;
-  const clean = (p: string) => p.replace(/\/+$/, "");
-  return clean(wt.path) === clean(repoRoot);
-}
-
 /** 生成线上栏上游卡的状态说明与是否分叉标记。 */
 export function describeUpstream(branch: {
   upstream?: string;

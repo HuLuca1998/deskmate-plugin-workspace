@@ -51,10 +51,6 @@ export interface WorkspaceInvalidation {
 }
 
 export interface WorkspaceRepo {
-  root: string;
-  toplevel: string;
-  gitDir: string;
-  commonDir: string;
   subdir: boolean;
   linked: boolean;
 }
@@ -99,7 +95,10 @@ export interface WorkspaceRef {
 }
 
 export interface WorkspaceWorktree {
-  path: string;
+  /** 工作树目录的名字，不是完整路径 */
+  name: string;
+  /** 是不是项目所在的这一个 */
+  current: boolean;
   head?: string;
   branch?: string;
   detached: boolean;

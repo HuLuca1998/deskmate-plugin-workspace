@@ -7,7 +7,6 @@ import {
   formatWorktreeSummary,
   GitRefreshCoalescer,
   hasMoreCommitPages,
-  isCurrentWorktree,
   partitionRefs,
   planGitInvalidation,
   resolveSelectedDiffTarget,
@@ -140,7 +139,7 @@ describe("git-view 纯逻辑", () => {
 
     assert.deepEqual(
       formatWorktreeSummary({
-        path: "/repo",
+        name: "repo", current: true,
         branch: "main",
         detached: false,
         bare: false,
@@ -151,7 +150,7 @@ describe("git-view 纯逻辑", () => {
     );
     assert.deepEqual(
       formatWorktreeSummary({
-        path: "/wt",
+        name: "wt", current: false,
         head: "abcdef123456",
         detached: true,
         bare: false,
@@ -162,7 +161,7 @@ describe("git-view 纯逻辑", () => {
     );
     assert.deepEqual(
       formatWorktreeSummary({
-        path: "/bare",
+        name: "bare", current: false,
         detached: false,
         bare: true,
         locked: false,
@@ -184,7 +183,7 @@ describe("git-view 纯逻辑", () => {
     assert.equal(shouldStartWatch("p1", "p2", false), false);
   });
 
-  it("describeUpstream 与 isCurrentWorktree 准确识别分叉、同步状态与当前工作树", () => {
+  it("describeUpstream 准确识别分叉与同步状态", () => {
     const div = describeUpstream({ upstream: "origin/main", ahead: 2, behind: 3 });
     assert.equal(div.remoteName, "origin");
     assert.equal(div.diverged, true);
@@ -196,14 +195,5 @@ describe("git-view 纯逻辑", () => {
 
     const none = describeUpstream({ ahead: 0, behind: 0 });
     assert.equal(none.remoteName, "无上游");
-
-    assert.equal(
-      isCurrentWorktree({ path: "/repo/wt/", detached: false, bare: false, locked: false, prunable: false }, "/repo/wt"),
-      true,
-    );
-    assert.equal(
-      isCurrentWorktree({ path: "/repo/other", detached: false, bare: false, locked: false, prunable: false }, "/repo/wt"),
-      false,
-    );
   });
 });

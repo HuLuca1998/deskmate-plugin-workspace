@@ -130,13 +130,6 @@ export function formatWorktreeSummary(wt) {
         flags.push("可清理");
     return { title, flags };
 }
-/** 判断工作树是否为当前打开的仓库工作树。 */
-export function isCurrentWorktree(wt, repoRoot) {
-    if (!repoRoot)
-        return false;
-    const clean = (p) => p.replace(/\/+$/, "");
-    return clean(wt.path) === clean(repoRoot);
-}
 /** 生成线上栏上游卡的状态说明与是否分叉标记。 */
 export function describeUpstream(branch) {
     if (!branch.upstream) {
