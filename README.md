@@ -11,7 +11,7 @@
   - **340–500px 主场自适应**：单层 32px 顶栏；`< 640px` 时预览占满、文件树收成右侧滑出抽屉；`≥ 640px` 并排展开（180–360px 可拖拽调宽）。
   - **虚拟滚动与省电监听**：固定 26px 行高虚拟文件树（5 万文件同屏 DOM ≤ 60 行）；代码预览带行号、虚拟滚动与零依赖扩展名高亮；订阅 `ctx.workspace.watch` 最小化重取，页面不可见时停监听并上报空视图。
 - **Git 页面（`git.html`）**
-  - 只读展示当前分支、上游与 `↓N ↑M`，按冲突 / 暂存 / 未暂存 / 未跟踪分组查看自绘行内 Diff，分页提交历史与分支 / Worktree / Stash 列表。
+  - 只读展示当前分支、上游与 `↓N ↑M`，按冲突 / 暂存 / 未暂存 / 未跟踪分组查看自绘行内 Diff，分页提交历史与分支 / Worktree / Stash 列表（工作树只显示目录名，不带本机绝对路径）。
   - **对话联动（`ctx.onOpen`）**：支持 `gitDiff`（未暂存优先，没有取暂存区；无改动时明确提示）与 `commit`（自动向历史分页查找并展示提交详情）。
 - **给 agent 的工具（MCP）与视图上报**
   - 后台登记 `open_file`、`show_changes`、`show_commit` 与只读 `current_view`。
@@ -26,6 +26,17 @@
 
 - **运行时依赖：0 个**。Markdown 解析与渲染、代码高亮、行内 Diff 均为纯 TypeScript 实现，全部配色派生自宿主注入的主题变量，首包体积控制在 55 KB gzip 以内。
 - **开发期工具**：仅需 Node.js 与 TypeScript（运行 `npm test`、`npm run typecheck`、`npm run build`）。
+
+## 怎么扩展
+
+| 加什么 | 改哪里 | 要守的 |
+| --- | --- | --- |
+| 一种文件的看法（预览器） | `src/ui/` 加一个文件实现 `Previewer`（`match` 认文件、`load` 取数据、`mount` 画出来并回 `dispose`），登记进 `src/ui/files-preview.ts` 的 `PREVIEWERS`，排在兜底的 `codePreviewer` 前面 | 大文件、二进制回 `info`，不硬读；体积大的画法按需 `import()`，不进首包 |
+| 给 agent 的一个工具 | `src/core/agent-tools.ts` 的 `agentTools` 数组加一项 | 如实标 `effect`；只经 `ToolHost` 碰外面，纯逻辑带测试；给 agent 看的 `description` 写清什么时候该用 |
+| 一种「打开」的目标 | 宿主先在 `OpenTarget` 里加 `kind`，这里在 `deskmate-plugin.json` 的 `contributes.opens` 声明由哪个菜单页接，页面的 `ctx.onOpen` 里处理 | 没授权的项目先请求、允许后续开；找不到要有明确提示 |
+| 语法高亮的一种语言 | `src/core/highlight-lang.ts` | 零依赖，按扩展名 |
+
+宿主那一侧能接的位置见 Deskmate 仓库的 `docs/rules/17-extend.md`。
 
 ## 开发命令
 
