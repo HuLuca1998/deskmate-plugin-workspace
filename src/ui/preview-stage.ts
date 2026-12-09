@@ -1,22 +1,28 @@
+/**
+ * 预览视图内容舞台（preview.html 使用）：
+ * - 统一承载三种内容：文件内容（代码 / Markdown 渲染与源码 / 图片 / CSV / 兜底卡）、对 HEAD 改动（行内 Diff）、提交内文件；
+ * - 空态展示一句话 + 本对话最近碰过的文件列表（无记录时只留一句话）；
+ * - 切换内容与改动时不闪白、不跳动，定位行居中偏上并柔闪一次。
+ */
 import { buildImageContentUrl, prepareTextPreview, type PreparedTextPreview } from "../core/files-state.ts";
-import { fileExt, formatApiError, formatBytes, isPreviewImage } from "../core/format.ts";
+import { baseName, fileExt, formatApiError, formatBytes, isPreviewImage, parentDir } from "../core/format.ts";
 import type { ClassifiedGitStatus } from "../core/git-status.ts";
 import { sectionLabel } from "../core/git-view.ts";
 import { languageDisplayName, tokenizeLine, type LanguageId, type LineState } from "../core/highlight.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import { computeLineScrollTop, computeVisibleLines, pickGitDiffForPath } from "../core/open-follow.ts";
 import { isNotFoundError, isNotGrantedError, isTooLargeError, type PluginContext } from "../sdk/deskmate.ts";
-import { DIFF_ROW_HEIGHT, fetchTargetDiff, renderDiffRowEl } from "./git-detail.ts";
 import { el, icon, type IconName } from "./icons.ts";
 import { buildMarkdownDocument } from "./markdown-view.ts";
-import { buildStateView, type StateTone } from "./project-bar.ts";
+import { buildStateView, type StateTone } from "./page-runtime.ts";
+import { DIFF_ROW_HEIGHT, fetchTargetDiff, renderDiffRowEl } from "./preview-diff.ts";
 import { VirtualList } from "./virtual-list.ts";
 
 const CODE_ROW_HEIGHT = 20;
 const WORD_WRAP_LINE_CAP = 4000;
 
 export type MarkdownViewMode = "rendered" | "source";
-export type FileViewTab = "content" | "diff";
+export type PreviewTab = "content" | "diff" | "commit-file";
 
 export interface PreviewLoadIO { ctx: PluginContext; projectId: string; path: string; bustImageCache: boolean; signal?: AbortSignal; }
 export interface PreviewCallbacks {
@@ -170,16 +176,20 @@ export const infoPreviewer: Previewer<InfoData> = {
     const ext = fileExt(data.path);
     const typeLabel = data.reason === "binary" ? (ext ? `二进制文件 (${ext})` : "二进制文件") : languageDisplayName(data.path);
     const spec: Record<InfoData["reason"], { iconName: "file" | "alert"; tone: StateTone; title: string; desc: string }> = {
-      binary: { iconName: "file", tone: "neutral", title: "二进制文件，无法内联预览", desc: "包含非文本字节，只读预览跳过内容传输以节省内存。" },
-      "too-large": { iconName: "alert", tone: "warn", title: "文件过大，超出预览上限", desc: "超出只读接口允许的单次读取体积，暂不内联展开。" },
-      missing: { iconName: "file", tone: "warn", title: `没有这个文件：${data.path}`, desc: "磁盘上找不到该路径，文件树已停在最近的祖先目录。" },
+      binary: { iconName: "file", tone: "neutral", title: "二进制文件，暂不支持内联预览", desc: "包含非文本内容，为节省内存跳过直接展示。" },
+      "too-large": { iconName: "alert", tone: "warn", title: "文件太大，超出预览上限", desc: "体积超过只读接口允许的单次预览限额，暂不展开全文。" },
+      missing: { iconName: "file", tone: "warn", title: "找不到这个文件", desc: "项目目录里现在没有这个路径，可能已被移动或删除。" },
       error: { iconName: "alert", tone: "danger", title: "读取文件失败", desc: data.errorText ?? "请稍后刷新重试。" },
     };
     const dl = el("dl", "info-meta-grid");
     dl.append(el("dt", "", "类型"), el("dd", "mono", typeLabel));
     if (data.size !== undefined) dl.append(el("dt", "", "大小"), el("dd", "mono", formatBytes(data.size)));
     if (data.mtimeMs) dl.append(el("dt", "", "修改时间"), el("dd", "mono", new Date(data.mtimeMs).toLocaleString()));
-    host.replaceChildren(buildStateView({ ...spec[data.reason], ...(data.reason !== "missing" ? { meta: data.path, extra: [dl] } : {}) }));
+    host.replaceChildren(buildStateView({
+      ...spec[data.reason],
+      meta: data.path,
+      ...(data.reason !== "missing" ? { extra: [dl] } : {}),
+    }));
     return { dispose: () => {} };
   },
 };
@@ -201,7 +211,7 @@ const imagePreviewer: Previewer<ImageData> = {
     const metaEl = el("div", "img-caption mono", data.size !== undefined ? formatBytes(data.size) : "加载中…");
     img.addEventListener("load", () => {
       const dims = `${img.naturalWidth} × ${img.naturalHeight} px`;
-      const parts = [dims, ...(data.size !== undefined ? [formatBytes(data.size)] : []), ...(data.mtimeMs ? [new Date(data.mtimeMs).toLocaleDateString()] : [])];
+      const parts = [dims, ...(data.size !== undefined ? [formatBytes(data.size)] : [])];
       metaEl.textContent = parts.join(" · ");
       opts.setFooter(`${imagePreviewer.label(opts.path)} · ${dims}`, `${data.size !== undefined ? `${formatBytes(data.size)} · ` : ""}只读`);
     });
@@ -240,12 +250,11 @@ const codePreviewer: Previewer<TextData> = {
   mount: mountTextPreview,
 };
 
-/** 预览器登记表：新增一种类型 = 加一个文件 + 数组里加一行。 */
 export const PREVIEWERS: readonly Previewer<any>[] = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];
 export const loadPreview = (io: PreviewLoadIO): Promise<LoadedPreview> =>
   (PREVIEWERS.find((p) => p.match(io.path)) ?? (codePreviewer as Previewer<any>)).load(io);
 
-export class FilesPreviewView {
+export class PreviewStageView {
   readonly rootEl = el("section", "preview-pane");
   private readonly bannerEl = el("div", "warn-strip");
   private readonly bodyEl = el("div", "preview-body");
@@ -262,7 +271,8 @@ export class FilesPreviewView {
   constructor(callbacks: PreviewCallbacks) {
     this.callbacks = callbacks;
     this.rootEl.setAttribute("aria-label", "文件预览");
-    this.bannerEl.hidden = true; this.footerEl.hidden = true;
+    this.bannerEl.hidden = true;
+    this.footerEl.hidden = true;
     this.rootEl.append(this.bannerEl, this.bodyEl, this.footerEl);
     const markUser = () => this.callbacks.onUserInteract();
     this.bodyEl.addEventListener("pointerdown", markUser, { passive: true });
@@ -297,13 +307,42 @@ export class FilesPreviewView {
     if (!this.footerEl.hidden) this.footerEl.replaceChildren(el("span", "mono footer-path", left), el("span", "mono", right));
   };
 
-  renderEmpty(): void {
+  /** 空态：一句话 + 可选「这个对话最近碰过的文件」快捷列表；没有记录时只留一句话。 */
+  renderEmpty(recentFiles: readonly string[], onPickRecent: (path: string) => void): void {
     this.clearActive(); this.activeLoaded = null; this.activePath = null; this.setBanner(null); this.setFooter("", "");
-    this.bodyEl.replaceChildren(buildStateView({ iconName: "file-code", title: "选择文件开始预览", desc: "点击文件树中的文件，或在对话里点文件链接直接打开。" }));
+    const extra: HTMLElement[] = [];
+    if (recentFiles.length > 0) {
+      const box = el("div", "recent-box");
+      const head = el("div", "recent-head");
+      head.append(icon("clock", "ic-xs"), el("span", "", "这个对话最近碰过的文件"));
+      const list = el("div", "recent-list");
+      for (const rel of recentFiles.slice(0, 6)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "recent-item";
+        btn.title = rel;
+        const dir = parentDir(rel);
+        btn.append(
+          icon(isPreviewImage(rel) ? "file-image" : "file-code", "ic-xs"),
+          el("span", "recent-name", baseName(rel)),
+          ...(dir ? [el("span", "recent-dir mono", dir)] : []),
+        );
+        btn.addEventListener("click", () => onPickRecent(rel));
+        list.appendChild(btn);
+      }
+      box.append(head, list);
+      extra.push(box);
+    }
+    this.bodyEl.replaceChildren(buildStateView({
+      iconName: "code",
+      title: "点一个文件即可在这里预览",
+      desc: "从左侧文件树、底部 Git 改动或对话里的文件链接打开。",
+      ...(extra.length ? { extra } : {}),
+    }));
   }
 
   renderContent(loaded: LoadedPreview | null, opts: { mode: string; wordWrap: boolean; preserveScroll: boolean; savedScrollTop?: number; animateSwap?: boolean }): void {
-    if (!loaded || (loaded.status !== "ok" && loaded.status !== "info")) { this.renderEmpty(); return; }
+    if (!loaded || (loaded.status !== "ok" && loaded.status !== "info")) return;
     const sameLoaded = loaded === this.activeLoaded && this.activeHandle !== null && this.diffVList === null;
     const mountOpts: PreviewMountOpts = {
       path: loaded.path, mode: opts.mode, wordWrap: opts.wordWrap,
@@ -317,20 +356,25 @@ export class FilesPreviewView {
     this.activeHandle = loaded.status === "info" ? infoPreviewer.mount(this.bodyEl, loaded.data, mountOpts) : loaded.previewer.mount(this.bodyEl, loaded.data, mountOpts);
   }
 
+  /** 切换至 Git 改动前先保留旧画面，待补丁就绪后一次性替换，避免闪白与抖动。 */
   async renderGitDiff(ctx: PluginContext, projectId: string, relPath: string, gitStatus: ClassifiedGitStatus, signal?: AbortSignal): Promise<void> {
-    this.clearActive(); this.setBanner(null);
     const target = pickGitDiffForPath(gitStatus, relPath);
     if (!target) {
+      this.clearActive(); this.activePath = relPath; this.setBanner(null);
       this.setFooter(relPath, "Git 改动 · 无差异");
-      this.bodyEl.replaceChildren(buildStateView({ iconName: "git-diff", title: "这个文件现在没有未提交的改动", desc: "工作区与暂存区均未检测到该文件的差异。", meta: relPath }));
+      this.bodyEl.replaceChildren(buildStateView({
+        iconName: "git-diff", title: "这个文件现在没有未提交的改动",
+        desc: "工作区与暂存区均未检测到该文件相对 HEAD 的差异。", meta: relPath,
+      }));
       return;
     }
     try {
       const res = await fetchTargetDiff(ctx, projectId, target, signal);
-      if (!res) return;
+      if (!res || signal?.aborted) return;
       const { parsed, truncated } = res;
-      if (truncated) this.setBanner("补丁体积超出上限，已截断展示前段内容。");
-      this.setFooter(`${sectionLabel(target.section)} · +${parsed.additions} −${parsed.deletions}`, "Git 改动 · 只读");
+      this.clearActive(); this.activePath = relPath;
+      this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
+      this.setFooter(`${sectionLabel(target.section)} · +${parsed.additions} −${parsed.deletions}`, "相对 HEAD · 只读");
       if (parsed.binary || parsed.empty) {
         this.bodyEl.replaceChildren(buildStateView(parsed.binary
           ? { iconName: "file", title: "二进制文件改动", desc: "二进制文件不展示文本行内差异。", meta: relPath }
@@ -343,8 +387,30 @@ export class FilesPreviewView {
       this.diffVList.setItems(parsed.rows, false);
     } catch (err) {
       if (signal?.aborted) return;
-      this.setFooter(relPath, "Git 改动");
-      this.bodyEl.replaceChildren(buildStateView({ iconName: "alert", tone: "danger", title: "无法获取 Git 改动", desc: formatApiError(err, "请稍后重试。"), meta: relPath }));
+      this.clearActive(); this.setBanner(null); this.setFooter(relPath, "Git 改动");
+      this.bodyEl.replaceChildren(buildStateView({
+        iconName: "alert", tone: "danger", title: "无法获取 Git 改动",
+        desc: formatApiError(err, "请稍后重试。"), meta: relPath,
+      }));
     }
+  }
+
+  /** 第三种预览模式：某个提交里的文件快照（当前宿主接口 1.9 尚未提供按提交读文件时给清晰说明）。 */
+  renderCommitFileUnsupported(oid: string, relPath: string, onBackToWorking: () => void): void {
+    this.clearActive(); this.activePath = relPath; this.setBanner(null);
+    this.setFooter(`${relPath} @ ${oid.slice(0, 7)}`, "历史提交快照");
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "state-link-btn";
+    backBtn.textContent = "查看当前工作区版本";
+    backBtn.addEventListener("click", onBackToWorking);
+    this.bodyEl.replaceChildren(buildStateView({
+      iconName: "git-commit",
+      tone: "warn",
+      title: `暂不支持直接读取提交 ${oid.slice(0, 7)} 的文件内容`,
+      desc: "当前宿主接口 1.9 尚未开放按提交读取历史文件与提交级 Diff 的只读接口。",
+      meta: relPath,
+      extra: [backBtn],
+    }));
   }
 }
