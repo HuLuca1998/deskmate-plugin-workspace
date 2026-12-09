@@ -165,7 +165,8 @@ export class HistoryListView {
                     this.onLoadMore(); }, "pager-ibtn");
                 moreBtn.disabled = entry.loading;
                 const hint = entry.error ? `加载失败：${entry.error}` : entry.loading ? "正在加载…" : `已加载 ${entry.count} 条`;
-                pager.append(el("span", `pager-hint mono${entry.error ? " tone-danger" : ""}`, hint), moreBtn);
+                // 按钮放左边：宿主在每个面板右下角浮着「固定到桌面」，放右边会被它盖住点不到
+                pager.append(moreBtn, el("span", `pager-hint mono${entry.error ? " tone-danger" : ""}`, hint));
             }
             else {
                 pager.appendChild(el("span", "pager-hint mono", `已显示全部 ${entry.count} 条提交`));
