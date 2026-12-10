@@ -1,26 +1,58 @@
 import { shortOid } from "./format.js";
 import { formatWorktreeSummary, partitionRefs } from "./git-view.js";
 import { buildPathTrie, compactTrieChain } from "./tree.js";
+export const HEAD_ROW_ID = "head:current";
 export const SECTION_IDS = {
     local: "sec:local",
     remote: "sec:remote",
     worktrees: "sec:worktrees",
     stashes: "sec:stashes",
 };
-/** 仅当有上游且 ahead 或 behind 非零时返回 `↓N ↑M`；都为 0 返回空串。 */
+/** 照 GoLand 写法返回落后/领先标记：`↙ N`、`↗ M` 或两者并用；全为 0 返回空串。 */
 export function formatAheadBehind(ahead, behind) {
     const a = ahead ?? 0;
     const b = behind ?? 0;
-    if (a <= 0 && b <= 0)
-        return "";
-    return `↓${b} ↑${a}`;
+    const parts = [];
+    if (b > 0)
+        parts.push(`↙ ${b}`);
+    if (a > 0)
+        parts.push(`↗ ${a}`);
+    return parts.join(" ");
+}
+/** 识别每个远端的默认分支（优先 main，其次 master）用于标星。 */
+function findStarredRemoteBranches(remoteRefs) {
+    const byRemote = new Map();
+    for (const r of remoteRefs) {
+        const slash = r.name.indexOf("/");
+        if (slash <= 0)
+            continue;
+        const remote = r.name.slice(0, slash);
+        let list = byRemote.get(remote);
+        if (!list) {
+            list = [];
+            byRemote.set(remote, list);
+        }
+        list.push(r);
+    }
+    const starred = new Set();
+    for (const [remote, list] of byRemote) {
+        const main = list.find((r) => r.name === `${remote}/main`);
+        if (main) {
+            starred.add(main.name);
+            continue;
+        }
+        const master = list.find((r) => r.name === `${remote}/master`);
+        if (master)
+            starred.add(master.name);
+    }
+    return starred;
 }
 /**
  * 首次加载（无项目记忆）的默认展开集合：
- * 展开「本地分支」及当前分支沿途所有父目录，确保当前分支一眼可见且不被大量远程分支淹没。
+ * 展开「本地」、当前分支沿途目录及「远程」首层（不含大量深层分支），一眼像 GoLand 一样清爽。
  */
 export function defaultExpandedRefIds(refs) {
-    const out = new Set([SECTION_IDS.local]);
+    const out = new Set([SECTION_IDS.local, SECTION_IDS.remote]);
     const cur = refs.find((r) => !r.remote && r.current);
     if (cur) {
         const parts = cur.name.split("/");
@@ -29,6 +61,12 @@ export function defaultExpandedRefIds(refs) {
             acc = acc ? `${acc}/${parts[i]}` : (parts[i] ?? "");
             out.add(`local:${acc}`);
         }
+    }
+    const firstRemote = refs.find((r) => r.remote);
+    if (firstRemote) {
+        const remoteName = firstRemote.name.split("/")[0];
+        if (remoteName)
+            out.add(`remote:${remoteName}`);
     }
     return out;
 }
@@ -69,14 +107,18 @@ function subtreeHasViewing(node, section, viewingRowId) {
     return false;
 }
 /**
- * 把分支、工作树、Stash 扁平化为虚拟列表行，并统计真实条数与筛选命中数。
- * 远程分支按远程名（如 `origin`）作为第一级目录，再按 `/` 继续分层。
+ * 把 HEAD 行、本地/远程分支、工作树、Stash 扁平化为虚拟列表行，并统计真实条数与筛选命中数。
  */
 export function flattenRefTree(input) {
     const query = input.filter?.trim().toLowerCase() ?? "";
     const filtering = query.length > 0;
     const viewingRowId = input.viewingRowId ?? null;
+    const selectedIds = input.selectedRowIds ?? new Set();
+    const busySet = input.busyBranches ?? new Set();
     const { local, remote } = partitionRefs(input.refs);
+    const starredRemote = findStarredRemoteBranches(remote);
+    const curLocal = local.find((r) => r.current);
+    const currentBranch = curLocal?.name ?? input.currentBranchLabel;
     const matchRef = (r) => !filtering || r.name.toLowerCase().includes(query) || shortOid(r.oid).toLowerCase().includes(query);
     const matchWt = (w) => !filtering || w.name.toLowerCase().includes(query) || (w.branch?.toLowerCase().includes(query) ?? false);
     const matchSt = (s) => !filtering || s.subject.toLowerCase().includes(query) || s.ref.toLowerCase().includes(query);
@@ -87,6 +129,19 @@ export function flattenRefTree(input) {
     const totalItems = local.length + remote.length + input.worktrees.length + input.stashes.length;
     const matchedItems = filteredLocal.length + filteredRemote.length + filteredWt.length + filteredSt.length;
     const rows = [];
+    const allExpandableIds = [SECTION_IDS.local, SECTION_IDS.remote, SECTION_IDS.worktrees, SECTION_IDS.stashes];
+    // 顶行固定：HEAD (当前分支)
+    if (!filtering) {
+        rows.push({
+            kind: "head",
+            id: HEAD_ROW_ID,
+            label: "HEAD (当前分支)",
+            ...(currentBranch ? { currentBranch } : {}),
+            depth: 0,
+            viewing: Boolean(input.viewingIsCurrent),
+            busy: Boolean(currentBranch && busySet.has(currentBranch)),
+        });
+    }
     const appendBranchSection = (section, title, allRefs, shownRefs) => {
         const secId = SECTION_IDS[section];
         if (filtering && shownRefs.length === 0)
@@ -103,8 +158,74 @@ export function flattenRefTree(input) {
             expanded,
             ...(input.refsError ? { error: input.refsError } : {}),
         });
-        if (!expanded)
+        const trie = buildPathTrie(section, shownRefs, (r) => r.name.split("/").filter(Boolean));
+        const emitNode = (parent, depth, visible) => {
+            // 照 GoLand：同级直接分支（如 main / origin/main）排在子目录之前，一眼可见
+            if (visible && parent.leaves.length > 0) {
+                const leaves = [...parent.leaves].sort((a, b) => {
+                    if (a.current !== b.current)
+                        return a.current ? -1 : 1;
+                    const aStar = starredRemote.has(a.name);
+                    const bStar = starredRemote.has(b.name);
+                    if (aStar !== bStar)
+                        return aStar ? -1 : 1;
+                    return cmpName(a.name, b.name);
+                });
+                for (const ref of leaves) {
+                    const parts = ref.name.split("/");
+                    const leafLabel = parts[parts.length - 1] ?? ref.name;
+                    const aheadCount = ref.upstream ? (ref.ahead ?? 0) : 0;
+                    const behindCount = ref.upstream ? (ref.behind ?? 0) : 0;
+                    const abLabel = formatAheadBehind(aheadCount, behindCount);
+                    const rowId = `${section}:ref:${ref.name}`;
+                    rows.push({
+                        kind: "branch",
+                        id: rowId,
+                        section,
+                        label: leafLabel,
+                        fullName: ref.name,
+                        depth,
+                        ref,
+                        ...(abLabel ? { abLabel } : {}),
+                        aheadCount,
+                        behindCount,
+                        starred: starredRemote.has(ref.name),
+                        viewing: rowId === viewingRowId,
+                        selected: selectedIds.has(rowId),
+                        busy: !ref.remote && busySet.has(ref.name),
+                    });
+                }
+            }
+            const dirs = [...parent.children.values()].sort((a, b) => cmpName(a.name, b.name));
+            for (const dir of dirs) {
+                const compacted = compactTrieChain(dir);
+                const end = compacted.node;
+                for (const id of compacted.compactIds)
+                    allExpandableIds.push(id);
+                const fullPath = end.id.slice(section.length + 1);
+                const isOpen = filtering ? true : compacted.compactIds.every((id) => input.expanded.has(id));
+                if (visible) {
+                    rows.push({
+                        kind: "folder",
+                        id: end.id,
+                        section,
+                        label: compacted.label,
+                        fullPath,
+                        leafCount: end.leafCount,
+                        depth,
+                        expanded: isOpen,
+                        compactIds: compacted.compactIds,
+                        hasCurrent: subtreeHasCurrent(end),
+                        hasViewing: subtreeHasViewing(end, section, viewingRowId),
+                    });
+                }
+                emitNode(end, depth + 1, visible && isOpen);
+            }
+        };
+        if (!expanded) {
+            emitNode(trie, 1, false);
             return;
+        }
         if (input.refsError) {
             rows.push({ kind: "notice", id: `${secId}:err`, label: `读取失败：${input.refsError}`, depth: 1, tone: "danger" });
             return;
@@ -113,55 +234,11 @@ export function flattenRefTree(input) {
             rows.push({ kind: "notice", id: `${secId}:empty`, label: section === "local" ? "暂无本地分支" : "暂无远程分支", depth: 1 });
             return;
         }
-        const trie = buildPathTrie(section, shownRefs, (r) => r.name.split("/").filter(Boolean));
-        const emitNode = (parent, depth) => {
-            // 目录在前（含当前分支的目录与普通目录均按字典序稳定排序），叶子分支在后（当前分支置顶）
-            const dirs = [...parent.children.values()].sort((a, b) => cmpName(a.name, b.name));
-            for (const dir of dirs) {
-                const compacted = compactTrieChain(dir);
-                const end = compacted.node;
-                const fullPath = end.id.slice(section.length + 1);
-                const isOpen = filtering ? true : compacted.compactIds.every((id) => input.expanded.has(id));
-                rows.push({
-                    kind: "folder",
-                    id: end.id,
-                    section,
-                    label: compacted.label,
-                    fullPath,
-                    leafCount: end.leafCount,
-                    depth,
-                    expanded: isOpen,
-                    compactIds: compacted.compactIds,
-                    hasCurrent: subtreeHasCurrent(end),
-                    hasViewing: subtreeHasViewing(end, section, viewingRowId),
-                });
-                if (isOpen)
-                    emitNode(end, depth + 1);
-            }
-            const leaves = [...parent.leaves].sort((a, b) => (a.current === b.current ? cmpName(a.name, b.name) : a.current ? -1 : 1));
-            for (const ref of leaves) {
-                const parts = ref.name.split("/");
-                const leafLabel = parts[parts.length - 1] ?? ref.name;
-                const abLabel = ref.upstream ? formatAheadBehind(ref.ahead, ref.behind) : "";
-                const rowId = `${section}:ref:${ref.name}`;
-                rows.push({
-                    kind: "branch",
-                    id: rowId,
-                    section,
-                    label: leafLabel,
-                    fullName: ref.name,
-                    depth,
-                    ref,
-                    ...(abLabel ? { abLabel } : {}),
-                    viewing: rowId === viewingRowId,
-                });
-            }
-        };
-        emitNode(trie, 1);
+        emitNode(trie, 1, true);
     };
-    appendBranchSection("local", "本地分支", local, filteredLocal);
-    appendBranchSection("remote", "远程分支", remote, filteredRemote);
-    // 工作树分组
+    appendBranchSection("local", "本地", local, filteredLocal);
+    appendBranchSection("remote", "远程", remote, filteredRemote);
+    // 工作树分组（默认折叠，保留全部工作树只读历史能力）
     if (!filtering || filteredWt.length > 0) {
         const secId = SECTION_IDS.worktrees;
         const expanded = filtering ? true : input.expanded.has(secId);
@@ -180,19 +257,13 @@ export function flattenRefTree(input) {
                     const summary = formatWorktreeSummary(wt);
                     const rowId = `wt:${wt.name}:${wt.head ?? ""}`;
                     rows.push({
-                        kind: "worktree",
-                        id: rowId,
-                        label: summary.title,
-                        subLabel: wt.name,
-                        depth: 1,
-                        worktree: wt,
-                        flags: summary.flags,
-                        viewing: rowId === viewingRowId,
+                        kind: "worktree", id: rowId, label: summary.title, subLabel: wt.name, depth: 1,
+                        worktree: wt, flags: summary.flags, viewing: rowId === viewingRowId,
                     });
                 }
         }
     }
-    // Stash 分组
+    // Stash 分组（默认折叠，点击可在右侧看暂存改动文件树）
     if (!filtering || filteredSt.length > 0) {
         const secId = SECTION_IDS.stashes;
         const expanded = filtering ? true : input.expanded.has(secId);
@@ -210,16 +281,11 @@ export function flattenRefTree(input) {
                 for (const st of filteredSt) {
                     const rowId = `stash:${st.ref}:${st.oid}`;
                     rows.push({
-                        kind: "stash",
-                        id: rowId,
-                        label: st.ref,
-                        subLabel: st.subject,
-                        depth: 1,
-                        stash: st,
-                        viewing: rowId === viewingRowId,
+                        kind: "stash", id: rowId, label: st.ref, subLabel: st.subject, depth: 1,
+                        stash: st, viewing: rowId === viewingRowId,
                     });
                 }
         }
     }
-    return { rows, totalItems, matchedItems, filtering };
+    return { rows, totalItems, matchedItems, filtering, allExpandableIds };
 }

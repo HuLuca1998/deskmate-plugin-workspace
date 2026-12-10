@@ -1,20 +1,29 @@
 /**
- * 提交 / Stash 变更文件虚拟列表组件（git.html 右栏详情检查器使用）：
- * - 支持路径中间截断、改名「旧 → 新」、二进制标注、增删行数与总计（formatCount）；
- * - 使用 VirtualList 固定 26px 行高，200+ 变更文件仍保持低 DOM 开销；
- * - 宿主不到 1.10 时保持「还看不到」诚实提示，不触发 1.10 接口。
+ * GoLand 风格右上变更文件目录树（git.html 右栏上部使用）：
+ * - 基于 commit-file-tree.ts（复用 tree.ts 路径树与单孩子合并）按目录成树，根头写「N 个文件」，目录写「M 个文件」；
+ * - 文件带类型图标（复用 files-state.ts classifyTreeItemIcon）、改名「旧 → 新」、二进制标签与增删行数；
+ * - 右上角支持全部展开 / 全部折叠，24px 固定行高虚拟滚动承载 200+ 文件；
+ * - 宿主不到 1.10 时保持「还看不到」诚实说明；多选提交时诚实展示「已选中 N 个提交」说明列表。
  */
 import { summarizeCommitFiles } from "../core/branch-history.js";
-import { formatCount, formatRenamePaths, splitPathForMiddleEllipsis } from "../core/format.js";
-import { el, iconButton } from "./icons.js";
+import { defaultExpandedCommitDirs, flattenCommitFileTree, toggleCommitDirNode, } from "../core/commit-file-tree.js";
+import { classifyTreeItemIcon } from "../core/files-state.js";
+import { formatCount, shortOid, splitFileNameForEllipsis } from "../core/format.js";
+import { formatCommitTimestamp } from "../core/git-layout.js";
+import { el, icon, iconButton } from "./icons.js";
 import { VirtualList } from "./virtual-list.js";
-export const COMMIT_FILE_ROW_HEIGHT = 26;
+export const COMMIT_FILE_ROW_HEIGHT = 24;
+const FILE_INDENT_STEP = 12;
 export class CommitFilesView {
     rootEl = el("div", "commit-files-box");
     headEl = el("div", "commit-files-head");
     listWrapEl = el("div", "commit-files-list");
     vlist = null;
     files = [];
+    rows = [];
+    allDirIds = [];
+    expanded = new Set();
+    expandedKey = "";
     activePath = null;
     callbacks;
     constructor(callbacks) {
@@ -26,9 +35,29 @@ export class CommitFilesView {
     }
     setActivePath(path) {
         this.activePath = path;
-        this.vlist?.patchMounted((node, item) => {
-            node.classList.toggle("is-active", item.path === path);
+        this.vlist?.patchMounted((node, row) => {
+            if (row.kind === "file")
+                node.classList.toggle("is-active", row.file.path === path);
         });
+    }
+    /** 多选提交时诚实展示所选提交清单（不假装能合并变更文件）。 */
+    renderMultiCommits(commits) {
+        this.disposeVList();
+        this.files = [];
+        this.rows = [];
+        this.rootEl.classList.remove("has-vlist");
+        this.headEl.replaceChildren(el("span", "commit-files-title", `已选中 ${formatCount(commits.length)} 个提交`), el("span", "commit-files-note", "按 Esc 取消多选"));
+        const list = el("div", "multi-commit-list");
+        for (const c of commits.slice(0, 100)) {
+            const item = el("div", "multi-commit-row");
+            item.title = `${c.oid}\n${c.subject}`;
+            item.append(el("span", "multi-commit-oid mono", shortOid(c.oid)), el("span", "multi-commit-subj", c.subject || "(无提交说明)"), el("span", "multi-commit-time mono", formatCommitTimestamp(c.time)));
+            list.appendChild(item);
+        }
+        if (commits.length > 100) {
+            list.appendChild(el("div", "commit-files-desc", `其余 ${formatCount(commits.length - 100)} 个提交已省略…`));
+        }
+        this.listWrapEl.replaceChildren(list);
     }
     render(opts) {
         this.activePath = opts.activePath ?? null;
@@ -36,6 +65,7 @@ export class CommitFilesView {
         if (state.status === "unsupported") {
             this.disposeVList();
             this.files = [];
+            this.rows = [];
             this.rootEl.classList.remove("has-vlist");
             this.headEl.replaceChildren(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-note", "还看不到"));
             this.listWrapEl.replaceChildren(el("p", "commit-files-desc", "这一版还列不出这次提交改了哪些文件，后面的版本会补上，并且点一下就能在预览里看。"));
@@ -44,6 +74,7 @@ export class CommitFilesView {
         if (state.status === "loading") {
             this.disposeVList();
             this.files = [];
+            this.rows = [];
             this.rootEl.classList.remove("has-vlist");
             this.headEl.replaceChildren(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-note", "读取中…"));
             this.listWrapEl.replaceChildren(el("p", "commit-files-desc", "正在读取变更文件列表…"));
@@ -52,39 +83,47 @@ export class CommitFilesView {
         if (state.status === "error") {
             this.disposeVList();
             this.files = [];
+            this.rows = [];
             this.rootEl.classList.remove("has-vlist");
-            const retryBtn = iconButton("refresh", "重试读取变更文件", () => this.callbacks.onRetry(), "cfile-retry-btn");
+            const retryBtn = iconButton("refresh", "重试读取变更文件", () => this.callbacks.onRetry(), "cfile-tool-btn");
             this.headEl.replaceChildren(el("span", "commit-files-title", "变更文件"), retryBtn);
             this.listWrapEl.replaceChildren(el("p", "commit-files-desc tone-danger", state.message));
             return;
         }
         const files = state.files;
         this.files = files;
+        if (this.expandedKey !== opts.ownerKey) {
+            this.expandedKey = opts.ownerKey;
+            this.expanded = defaultExpandedCommitDirs(files);
+        }
         const summary = summarizeCommitFiles(files);
-        // 头部：变更文件 + 数量胶囊 + 特殊提交口径说明 + 总增删
         const leftGroup = el("span", "commit-files-head-left");
-        leftGroup.append(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-count mono", formatCount(summary.fileCount)));
+        leftGroup.appendChild(el("span", "commit-files-title", `${formatCount(summary.fileCount)} 个文件`));
         if (commitKind === "merge") {
             const note = el("span", "commit-files-note", "按主线对比");
             note.title = "合并提交按首个父提交（主线）对比净改动";
             leftGroup.appendChild(note);
         }
         else if (commitKind === "initial" && summary.fileCount > 0) {
-            const note = el("span", "commit-files-note", "全部新增");
-            note.title = "初始提交包含仓库首次引入的全部文件";
-            leftGroup.appendChild(note);
+            leftGroup.appendChild(el("span", "commit-files-note", "全部新增"));
         }
-        const rightGroup = el("span", "commit-files-totals mono");
+        const rightGroup = el("span", "commit-files-head-right");
+        const totals = el("span", "commit-files-totals mono");
         if (summary.totalAdded > 0)
-            rightGroup.appendChild(el("span", "stat-add", `+${summary.totalAdded}`));
+            totals.appendChild(el("span", "stat-add", `+${summary.totalAdded}`));
         if (summary.totalDeleted > 0)
-            rightGroup.appendChild(el("span", "stat-del", `−${summary.totalDeleted}`));
+            totals.appendChild(el("span", "stat-del", `−${summary.totalDeleted}`));
         if (summary.totalAdded === 0 && summary.totalDeleted === 0 && summary.binaryCount > 0) {
-            rightGroup.appendChild(el("span", "cfile-bin-note", `${formatCount(summary.binaryCount)} 个二进制`));
+            totals.appendChild(el("span", "cfile-bin-note", `${formatCount(summary.binaryCount)} 个二进制`));
+        }
+        rightGroup.appendChild(totals);
+        if (files.length > 0) {
+            rightGroup.append(iconButton("expand-all", "展开全部目录", () => this.expandAllDirs(), "cfile-tool-btn"), iconButton("collapse-all", "折叠全部目录", () => this.collapseAllDirs(), "cfile-tool-btn"));
         }
         this.headEl.replaceChildren(leftGroup, rightGroup);
         if (files.length === 0) {
             this.disposeVList();
+            this.rows = [];
             this.rootEl.classList.remove("has-vlist");
             const emptyText = commitKind === "merge"
                 ? "本次合并相对首个父提交没有文件改动。"
@@ -95,47 +134,78 @@ export class CommitFilesView {
             return;
         }
         this.rootEl.classList.add("has-vlist");
+        this.rebuildTree(opts.preserveScroll ?? false);
+    }
+    expandAllDirs() {
+        if (this.allDirIds.length === 0)
+            return;
+        this.expanded = new Set(this.allDirIds);
+        this.rebuildTree(true);
+    }
+    collapseAllDirs() {
+        if (this.expanded.size === 0)
+            return;
+        this.expanded.clear();
+        this.rebuildTree(false);
+    }
+    dispose() { this.disposeVList(); }
+    disposeVList() { this.vlist?.dispose(); this.vlist = null; }
+    rebuildTree(preserveScroll) {
+        const flat = flattenCommitFileTree(this.files, this.expanded);
+        this.rows = flat.rows;
+        this.allDirIds = flat.allDirIds;
         if (!this.vlist) {
             this.listWrapEl.replaceChildren();
             this.vlist = new VirtualList({
                 container: this.listWrapEl,
                 rowHeight: COMMIT_FILE_ROW_HEIGHT,
                 overscan: 6,
-                renderRow: (file) => this.renderFileRow(file),
-                onClick: (file) => this.callbacks.onOpenFile(file),
+                renderRow: (row) => this.renderRow(row),
+                onClick: (row) => {
+                    if (row.kind === "dir") {
+                        toggleCommitDirNode(this.expanded, row);
+                        this.rebuildTree(true);
+                    }
+                    else {
+                        this.callbacks.onOpenFile(row.file);
+                    }
+                },
             });
         }
-        this.vlist.setItems(files, opts.preserveScroll ?? false);
+        this.vlist.setItems(this.rows, preserveScroll);
     }
-    dispose() {
-        this.disposeVList();
-    }
-    disposeVList() {
-        this.vlist?.dispose();
-        this.vlist = null;
-    }
-    renderFileRow(file) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = `cfile-row${this.activePath === file.path ? " is-active" : ""}`;
-        if (file.origPath) {
-            const ren = formatRenamePaths(file.origPath, file.path);
-            row.title = `${ren.full}（点击在预览视图看此提交改动）`;
+    renderRow(row) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        if (row.kind === "dir") {
+            btn.className = "cfile-row is-dir";
+            btn.style.paddingLeft = `${6 + row.depth * FILE_INDENT_STEP}px`;
+            btn.title = `${row.fullPath}（${row.fileCount} 个文件）`;
+            const chev = el("span", `tree-chev${row.expanded ? " is-open" : ""}`);
+            chev.appendChild(icon("chevron-right", "ic-xs"));
+            btn.append(chev, icon(row.expanded ? "folder-open" : "folder", "ic-xs ref-ic is-dir"), el("span", "cfile-dir-name mono", row.label), el("span", "cfile-dir-count", `${formatCount(row.fileCount)} 个文件`));
+            return btn;
+        }
+        const file = row.file;
+        btn.className = `cfile-row is-file${this.activePath === file.path ? " is-active" : ""}`;
+        btn.style.paddingLeft = `${18 + row.depth * FILE_INDENT_STEP}px`;
+        const iconKind = classifyTreeItemIcon({ kind: "file", expanded: false, path: file.path });
+        const fileIc = iconKind === "file-image" ? "file-image" : iconKind === "file-code" ? "file-code" : "file";
+        btn.appendChild(icon(fileIc, "ic-xs cfile-ic"));
+        if (file.origPath && row.origName) {
+            btn.title = `${file.origPath} → ${file.path}（点击在预览视图看此提交改动）`;
             const pathEl = el("span", "cfile-path is-rename mono");
-            if (ren.prefix) {
-                pathEl.append(el("span", "cfile-head cfile-dir-prefix", ren.prefix), el("span", "cfile-ren-sep", "/"));
-            }
-            pathEl.append(el("span", "cfile-ren-old", ren.oldPart), el("span", "cfile-ren-arrow", "→"), el("span", "cfile-ren-new", ren.newPart));
-            row.appendChild(pathEl);
+            pathEl.append(el("span", "cfile-ren-old", row.origName), el("span", "cfile-ren-arrow", "→"), el("span", "cfile-ren-new", row.name));
+            btn.appendChild(pathEl);
         }
         else {
-            row.title = `${file.path}（点击在预览视图看此提交改动）`;
-            const { head, tail } = splitPathForMiddleEllipsis(file.path);
+            btn.title = `${file.path}（点击在预览视图看此提交改动）`;
+            const { head, tail } = splitFileNameForEllipsis(row.name);
             const pathEl = el("span", "cfile-path mono");
             pathEl.appendChild(el("span", "cfile-head", head));
             if (tail)
                 pathEl.appendChild(el("span", "cfile-tail", tail));
-            row.appendChild(pathEl);
+            btn.appendChild(pathEl);
         }
         const statEl = el("span", "cfile-stat mono");
         if (file.added === null && file.deleted === null) {
@@ -150,7 +220,7 @@ export class CommitFilesView {
             if (file.deleted)
                 statEl.appendChild(el("span", "stat-del", `−${file.deleted}`));
         }
-        row.appendChild(statEl);
-        return row;
+        btn.appendChild(statEl);
+        return btn;
     }
 }

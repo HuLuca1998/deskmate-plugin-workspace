@@ -1,8 +1,9 @@
 /**
  * 本地仿真宿主（dev/preview.html）的 Git 1.10 仿真数据与接口实现：
  * - 为多条本地/远程分支与工作树生成各自独立且与当前分支有共同祖先的提交历史；
- * - 提供 commitFiles（含少量改动、改名、二进制、空提交、初始提交、合并提交与 200 文件大提交）及带 commit 的 diff；
- * - 严格按宿主 1.10 规则校验 commit（7~40 位小写十六进制），1.9 模式下主动屏蔽 1.10 能力以验证降级。
+ * - 支持生成 1000+ 提交用于提交列表虚拟滚动帧率压测；
+ * - 提供 commitFiles（少量改动、改名、二进制、空提交、200 文件大提交）及带 commit 的 diff；
+ * - 提供 update / push 写操作仿真（支持切换全部返回状态与 40303/42206 错误，push 模拟用户确认延迟，成功后发失效通知）。
  */
 
 const COMMIT_RE = /^[0-9a-f]{7,40}$/;
@@ -55,10 +56,59 @@ const SAMPLE_SMALL_FILES = [
   { path: "scripts/verify-plugin-sdk.ts", added: 19, deleted: 0 },
 ];
 
-export function createMockGit110(fixture, syntheticRefs, apiErr) {
-  const baseLog = fixture.git.log || [];
-  const baseRefs = syntheticRefs ?? fixture.git.refs ?? [];
+function makeManyCommits(seedLog, total) {
+  if (seedLog.length >= total) return seedLog.slice(0, total);
+  const out = seedLog.map((c) => ({ ...c }));
+  const authors = [
+    ["luca", "luca@deskmate.dev"],
+    ["mia", "mia@deskmate.dev"],
+    ["alex", "alex@deskmate.dev"],
+    ["kai", "kai@deskmate.dev"],
+  ];
+  const subjects = [
+    "feat(git): 对齐 GoLand 五区布局与可拖拽分隔缝",
+    "fix(git): 切换分支时保持列表不闪白并回到顶部",
+    "refactor(tree): 复用路径前缀树构建提交变更目录树",
+    "perf(git): 压缩虚拟行池渲染开销稳定 60fps",
+    "test(git): 补齐多选、右键菜单与 1.10 写操作单测",
+    "chore(sdk): 同步 1.10 gitWrite 权限与写操作返回类型",
+  ];
+  const baseTime = (out[out.length - 1]?.time ?? Math.floor(Date.now() / 1000)) - 3600;
+  for (let i = out.length; i < total; i++) {
+    const oid = makeOid("bench-commit", i);
+    const nextOid = i + 1 < total ? makeOid("bench-commit", i + 1) : null;
+    const [author, email] = authors[i % authors.length];
+    out.push({
+      oid,
+      parents: nextOid ? [nextOid] : [],
+      author,
+      email,
+      time: baseTime - i * 1800,
+      subject: `${subjects[i % subjects.length]} #${i + 1}`,
+    });
+  }
+  return out;
+}
+
+export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
+  const rawLog = fixture.git.log || [];
+  const baseLog = opts.commitCount > 0 ? makeManyCommits(rawLog, opts.commitCount) : rawLog;
   const currentHeadName = fixture.git.status?.branch?.head || "main";
+  // 深拷贝 refs 以便仿真 update/push 成功后实时刷新落后/领先数与 OID
+  const baseRefs = (syntheticRefs ?? fixture.git.refs ?? []).map((r) => {
+    const copy = { ...r };
+    if (!syntheticRefs && !copy.remote) {
+      if (copy.name === "main" && copy.behind === undefined) { copy.upstream = copy.upstream || "origin/main"; copy.behind = 4; copy.ahead = 0; }
+      else if (copy.current && copy.ahead === undefined) { copy.upstream = copy.upstream || `origin/${copy.name}`; copy.ahead = 2; copy.behind = 0; }
+      else if (copy.name === "design/assets" && copy.behind === undefined) { copy.upstream = "origin/design/assets"; copy.behind = 3; copy.ahead = 1; }
+    }
+    return copy;
+  });
+  const writeConfig = {
+    updateResult: opts.updateResult || "updated",
+    pushResult: opts.pushResult || "pushed",
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   // 规范化工作树形状，保证每项都有 name / current
   const worktrees = (fixture.git.worktrees || []).map((w) => {
@@ -218,6 +268,36 @@ export function createMockGit110(fixture, syntheticRefs, apiErr) {
     return res;
   }
 
+  async function runUpdate(branch) {
+    await sleep(opts.fastWrite ? 20 : 80);
+    const mode = writeConfig.updateResult;
+    if (mode === "40303") throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
+    if (mode === "42206") throw apiErr(42206, "err.git.unsafeConfig", { key: "core.sshCommand" });
+    if (mode === "upToDate" || mode === "diverged" || mode === "noUpstream" || mode === "checkedOutElsewhere") {
+      return { status: mode };
+    }
+    const target = baseRefs.find((r) => !r.remote && r.name === branch);
+    const from = target?.oid || makeOid(`from-${branch}`, 1);
+    const to = makeOid(`updated-${branch}`, Date.now() % 100000);
+    if (target) { target.oid = to; target.behind = 0; }
+    opts.onInvalidate?.({ worktree: false, shared: true });
+    return { status: "updated", from, to };
+  }
+
+  async function runPush(branch) {
+    // 模拟宿主弹出推送确认框，用户思考片刻后点确认
+    await sleep(opts.fastWrite ? 40 : 180);
+    const mode = writeConfig.pushResult;
+    if (mode === "40303") throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
+    if (mode === "42206") throw apiErr(42206, "err.git.unsafeConfig", { key: "credential.helper" });
+    if (mode === "cancelled" || mode === "stale" || mode === "upToDate") return { status: mode };
+    if (mode === "rejected") return { status: "rejected", detail: "non-fast-forward: 远端分支已有新提交" };
+    const target = baseRefs.find((r) => !r.remote && r.name === branch);
+    if (target) target.ahead = 0;
+    opts.onInvalidate?.({ worktree: false, shared: true });
+    return { status: mode === "forced" ? "forced" : "pushed" };
+  }
+
   return {
     refs: baseRefs,
     worktrees,
@@ -225,5 +305,11 @@ export function createMockGit110(fixture, syntheticRefs, apiErr) {
     resolveLog,
     resolveCommitFiles,
     resolveCommitDiff,
+    runUpdate,
+    runPush,
+    setWriteConfig(next = {}) {
+      if (next.updateResult) writeConfig.updateResult = next.updateResult;
+      if (next.pushResult) writeConfig.pushResult = next.pushResult;
+    },
   };
 }

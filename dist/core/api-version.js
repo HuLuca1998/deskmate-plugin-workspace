@@ -40,3 +40,7 @@ export function readHostApiVersion(source) {
 export function supportsGit110(source) {
     return isApiAtLeast(readHostApiVersion(source), 1, 10, 0);
 }
+/** 宿主是否达到 1.10 且已声明/授予 workspace.gitWrite 能力（不满足时菜单不展示写操作项）。 */
+export function supportsGitWrite(source) {
+    return supportsGit110(source) && source?.api?.granted?.workspace?.gitWrite === true;
+}

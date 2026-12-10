@@ -1,84 +1,87 @@
 /**
- * Git 会话视图入口（git.html）：
- * - 按 iframe 自身宽高自动切换版面：≥900px 三栏，640–899px 两栏，<640px 单栏三段切换；
- * - 宿主 ≥1.10 时：点左栏本地/远程分支或工作树只读查看其提交历史，点 Stash 或提交在右栏展示虚拟化变更文件列表；
- * - 宿主 <1.10 时保持既有降级表现（「还看不到」说明，不调用 1.10 接口不报错）；
- * - 160px 极矮时每栏仍仅单层 28px 头部，绝不叠两层顶栏。
+ * Git 会话视图入口（git.html，照 GoLand 分支管理重构）：
+ * - ≥860px 五块全展：最左竖排工具列 | 分支树 | 表格式提交日志 | 右上变更文件树 + 右下提交说明（分隔缝均可拖，宽度按项目记忆）；
+ * - 640–859px 两栏 + 右侧滑入详情；<640px 窄屏「日志 | 分支」两段切换；
+ * - 支持 ⌘/Shift/⌘A/Esc 多选、分支右键与键盘菜单、1.10 更新/推送写操作与非阻塞反馈；
+ * - 宿主 <1.10 或未授 gitWrite 时不渲染写操作项，并保持 1.9 既有降级表现。
  */
 import { historyTargetFromRef, historyTargetFromWorktree, resolveViewingRowId, } from "../core/branch-history.js";
 import { formatApiError, formatCount, shortOid } from "../core/format.js";
+import { defaultGitLayout, GIT_LAYOUT_STATE_KEY, parseGitLayoutState, } from "../core/git-layout.js";
 import { GitRefreshCoalescer, planGitInvalidation } from "../core/git-view.js";
 import { findCommitByOid } from "../core/open-follow.js";
 import { GIT_REF_EXPANDED_KEY, GIT_VIEW_STATE_KEY, parseGitSessionState, parseRefExpandedList, } from "../core/session-state.js";
 import { connect, isNotGitRepoError, isNotGrantedError, } from "../sdk/deskmate.js";
-import { ChangesListView, HistoryListView } from "./git-changes-history.js";
+import { GitCommitListView } from "./git-commit-list.js";
+import { GitContextMenu } from "./git-context-menu.js";
 import { GitDataStore, LOG_PAGE_SIZE } from "./git-data-store.js";
 import { GitInspectorView } from "./git-inspector.js";
+import { applyGitPaneSizes, buildGitErrorView, buildGitSkeleton, buildNotRepoView, createHorizontalSplitter, createNarrowBar, registerGitDebugHooks, showRefTreeContextMenu, } from "./git-page-helpers.js";
 import { GitRefTreeView } from "./git-ref-tree.js";
-import { el, icon, iconButton } from "./icons.js";
-import { buildStateView, currentSelectionText, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
-const WIDE_BREAKPOINT = 900;
+import { GitStatusBar, GitToolRail } from "./git-toolbar.js";
+import { el } from "./icons.js";
+import { currentSelectionText, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
+const WIDE_BREAKPOINT = 860;
 const MEDIUM_BREAKPOINT = 640;
 const ctx = await connect();
 let layoutMode = window.innerWidth >= WIDE_BREAKPOINT ? "wide" : window.innerWidth >= MEDIUM_BREAKPOINT ? "medium" : "narrow";
-let midTab = "changes";
-let narrowTab = "changes";
+let viewportWidth = window.innerWidth;
+let narrowTab = "log";
+let layoutState = defaultGitLayout();
+let uncommittedActive = false;
 let selectedDiff = null;
-let selectedCommit = null;
+let selectedCommits = [];
 let selectedStash = null;
 let selectedCommitFilePath = null;
 let inspectorOverlayOpen = false;
 let restoredSession;
 const app = el("div", "app-shell git-shell");
 const stage = el("main", "git-stage");
-const overlayStage = el("div", "overlay-stage");
-overlayStage.hidden = true;
-// —— 窄屏单行顶栏（仅 < 640px 显示：改动 | 历史 | 分支 + 刷新） ——
-const narrowBar = el("header", "view-bar narrow-bar");
-const narrowSeg = el("div", "seg-bar");
-narrowSeg.setAttribute("role", "tablist");
-const makeTabBtn = (label, onClick) => {
-    const btn = el("button", "seg-btn");
-    btn.type = "button";
-    btn.setAttribute("role", "tab");
-    const badge = el("span", "seg-count mono");
-    badge.hidden = true;
-    btn.append(el("span", "", label), badge);
-    btn.addEventListener("click", onClick);
-    const set = (active, text) => {
-        btn.classList.toggle("is-active", active);
-        btn.setAttribute("aria-selected", String(active));
-        if (text !== undefined) {
-            badge.textContent = text;
-            badge.hidden = !text;
+const overlayStage = Object.assign(el("div", "overlay-stage"), { hidden: true });
+// —— 窄屏顶栏（仅 < 640px 显示：日志 | 分支 + 刷新） ——
+const { bar: narrowBar, logTab: nTabLog, refsTab: nTabRefs } = createNarrowBar({
+    onSelectLog: () => { narrowTab = "log"; syncLayout(); persistSession(); },
+    onSelectRefs: () => { narrowTab = "refs"; syncLayout(); persistSession(); },
+    onRefresh: () => void host.reload(true),
+});
+// —— 最左竖排工具列 & 底部状态反馈条 & 右键菜单 ——
+const statusBar = new GitStatusBar();
+const contextMenu = new GitContextMenu();
+const toolRail = new GitToolRail({
+    onToggleRefs: () => {
+        layoutState = { ...layoutState, refsCollapsed: !layoutState.refsCollapsed };
+        applyPaneSizes();
+        syncToolbar();
+        saveLayout();
+    },
+    onUpdate: () => { const targets = resolveUpdateTargets(); if (targets.length)
+        void runUpdate(targets); },
+    onPush: () => { const target = resolvePushTarget(); if (target)
+        void runPush(target); },
+    onLocateCurrent: () => {
+        if (layoutState.refsCollapsed) {
+            layoutState = { ...layoutState, refsCollapsed: false };
+            applyPaneSizes();
+            saveLayout();
         }
-    };
-    return { btn, set };
-};
-const loadDetailFiles = (oid, force = false) => void store.loadCommitFiles(oid, force, (id, st) => inspectorView.updateFiles(id, st, selectedCommitFilePath));
-const setTabMode = (nextMid, nextNarrow) => {
-    midTab = nextMid;
-    narrowTab = nextNarrow;
-    if (nextMid === "changes")
-        selectedStash = null;
-    else if (!selectedCommit && !selectedStash && layoutMode === "wide" && store.commits[0])
-        selectCommit(store.commits[0], false);
-    syncTabs();
-    renderRefTree(true);
-    renderInspector();
-    persistSession();
-};
-const nTabChanges = makeTabBtn("改动", () => setTabMode("changes", "changes"));
-const nTabHistory = makeTabBtn("历史", () => setTabMode("history", "history"));
-const nTabRefs = makeTabBtn("分支", () => { narrowTab = "refs"; syncTabs(); persistSession(); });
-narrowSeg.append(nTabChanges.btn, nTabHistory.btn, nTabRefs.btn);
-narrowBar.append(narrowSeg, iconButton("refresh", "刷新 Git 状态、分支与提交历史", () => void host.reload(true)));
-// —— 左栏：引用树 ——
+        if (layoutMode === "narrow") {
+            narrowTab = "refs";
+            syncLayout();
+        }
+        refTreeView.locateCurrent();
+        syncToolbar();
+    },
+    onExpandAll: () => refTreeView.expandAll(),
+    onCollapseAll: () => refTreeView.collapseAll(),
+    onRefresh: () => void host.reload(true),
+});
+// —— 分支树 ——
 const refsCol = el("section", "git-col git-col-refs");
 refsCol.setAttribute("aria-label", "分支、工作树与 Stash");
 const refTreeView = new GitRefTreeView({
     onExpandedChange: (ids) => refExpandedBucket.save(ids),
     onScrollChange: () => persistSession(),
+    onSelectHead: () => void switchHistoryTarget(null),
     onSelectBranch: (ref) => { if (store.canUseBranchHistory)
         void switchHistoryTarget(historyTargetFromRef(ref)); },
     onSelectWorktree: (wt) => {
@@ -90,45 +93,57 @@ const refTreeView = new GitRefTreeView({
             return;
         }
         selectedStash = null;
-        selectedCommit = null;
+        selectedCommits = [];
+        uncommittedActive = false;
         if (layoutMode !== "wide")
             inspectorOverlayOpen = true;
-        inspectorView.renderWorktreeUnavailable(wt, store.branchInfo, store.repoInfo);
+        inspectorView.renderWorktreeUnavailable(wt);
         syncLayout();
     },
     onSelectStash: (stash) => { if (store.canUseBranchHistory)
         selectStash(stash); },
+    onSelectionChange: () => syncToolbar(),
+    onContextMenu: (ev) => openRefContextMenu(ev),
 });
 refsCol.appendChild(refTreeView.rootEl);
-// —— 中栏：改动 | 历史 ——
+// —— 中栏：GoLand 表格式提交日志 ——
 const midCol = el("section", "git-col git-col-mid");
-midCol.setAttribute("aria-label", "工作区改动与提交历史");
-const midHead = el("div", "col-head mid-head");
-const midSeg = el("div", "seg-bar mid-seg");
-midSeg.setAttribute("role", "tablist");
-const mTabChanges = makeTabBtn("改动", () => setTabMode("changes", "changes"));
-const mTabHistory = makeTabBtn("历史", () => setTabMode("history", "history"));
-midSeg.append(mTabChanges.btn, mTabHistory.btn);
-const midContextEl = el("div", "mid-context");
-const midBranchChip = el("span", "mid-branch-chip mono");
-const midComparePill = Object.assign(el("span", "history-cmp-pill mono"), { hidden: true });
-const midReturnBtn = Object.assign(el("button", "return-current-btn"), { type: "button", hidden: true });
-midReturnBtn.append(icon("corner-up-left", "ic-xs"), el("span", "", "回当前"));
-midReturnBtn.addEventListener("click", () => void switchHistoryTarget(null));
-midContextEl.append(midBranchChip, midComparePill, midReturnBtn);
-midHead.append(midSeg, midContextEl, iconButton("refresh", "刷新 Git 状态、分支与提交历史", () => void host.reload(true), "mid-refresh-btn"));
-const changesView = new ChangesListView((target) => {
-    selectedDiff = target;
-    changesView.setSelected(target);
-    host.openInSession({ kind: "gitDiff", project: host.project, path: target.path });
-    host.pushViewNow();
-}, () => persistSession());
-const historyView = new HistoryListView((commit) => selectCommit(commit, true), () => void store.loadMoreCommits(() => renderAll(true)), () => persistSession(), () => void switchHistoryTarget(null));
-midCol.append(midHead, changesView.rootEl, historyView.rootEl);
-// —— 右栏：提交详情 & 工作区摘要 ——
+midCol.setAttribute("aria-label", "Git 提交历史与未提交改动");
+const commitListView = new GitCommitListView({
+    onSelectUncommitted: () => {
+        selectedStash = null;
+        selectedCommits = [];
+        uncommittedActive = true;
+        if (layoutMode !== "wide")
+            inspectorOverlayOpen = true;
+        renderInspector();
+        syncLayout();
+        persistSession();
+        host.pushViewNow();
+    },
+    onSelectCommits: (picked, openOverlay) => {
+        selectedStash = null;
+        uncommittedActive = false;
+        selectedCommits = picked;
+        selectedCommitFilePath = null;
+        if (openOverlay && picked.length > 0 && layoutMode !== "wide")
+            inspectorOverlayOpen = true;
+        if (picked.length === 1)
+            loadDetailFiles(picked[0].oid);
+        renderRefTree(true);
+        renderInspector();
+        syncLayout();
+        persistSession();
+        host.pushViewNow();
+    },
+    onLoadMore: () => void store.loadMoreCommits(() => renderAll(true)),
+    onReturnCurrent: () => void switchHistoryTarget(null),
+    onScroll: () => persistSession(),
+});
+midCol.appendChild(commitListView.rootEl);
+// —— 右栏：右上文件目录树 + 右下提交说明 ——
 const inspectorView = new GitInspectorView({
     onCloseOverlay: () => { inspectorOverlayOpen = false; syncLayout(); },
-    onRefresh: () => void host.reload(true),
     onJumpCommit: (oid) => void openCommitByOid(oid),
     onOpenCommitFile: (oid, file) => {
         if (!host.project || !store.canUseCommitFiles)
@@ -137,35 +152,36 @@ const inspectorView = new GitInspectorView({
         host.openInSession({ kind: "gitDiff", project: host.project, path: file.path, commit: oid });
     },
     onRetryCommitFiles: (oid) => loadDetailFiles(oid, true),
+    onSelectChangeDiff: (target) => {
+        selectedDiff = target;
+        inspectorView.setSelectedChangeDiff(target);
+        host.openInSession({ kind: "gitDiff", project: host.project, path: target.path });
+        host.pushViewNow();
+    },
+    onChangesScroll: () => persistSession(),
+    onSplitChange: (ratio) => { layoutState = { ...layoutState, detailSplit: ratio }; saveLayout(); },
+    onToggleDetailCollapsed: (collapsed) => { layoutState = { ...layoutState, detailCollapsed: collapsed }; saveLayout(); },
 });
+// —— 左右可拖拽分隔缝 ——
+const splitterBase = {
+    getLayout: () => layoutState,
+    setLayout: (next) => { layoutState = next; },
+    onApply: () => applyPaneSizes(),
+    onCommit: () => saveLayout(),
+};
+const leftSplitter = createHorizontalSplitter({ side: "left", title: "拖动调整分支栏宽度", ...splitterBase });
+const rightSplitter = createHorizontalSplitter({ side: "right", title: "拖动调整右侧详情栏宽度", ...splitterBase });
 const colsEl = el("div", "git-cols");
-colsEl.append(refsCol, midCol, inspectorView.rootEl);
-stage.append(narrowBar, colsEl);
+colsEl.append(toolRail.rootEl, refsCol, leftSplitter, midCol, rightSplitter, inspectorView.rootEl);
+stage.append(narrowBar, colsEl, statusBar.rootEl);
 app.append(stage, overlayStage);
 document.body.replaceChildren(app);
 const showGitError = (title, err) => {
     host.setMode("error");
-    overlayStage.replaceChildren(buildStateView({
-        iconName: "alert", tone: "danger", title, desc: formatApiError(err, "请稍后重试。"),
-        extra: [iconButton("refresh", `重试${title}`, () => void host.reload(false))],
-    }));
+    overlayStage.replaceChildren(buildGitErrorView(title, formatApiError(err, "请稍后重试。"), () => void host.reload(false)));
 };
-function renderGitSkeleton() {
-    const wrapEl = el("div", "skel-body");
-    for (const colWidths of [[54, 72, 62], [68, 52, 76], [48, 64, 58]]) {
-        const col = el("div", "skel-col");
-        for (const w of colWidths)
-            col.appendChild(Object.assign(el("span", "skel-line"), { style: `width:${w}%` }));
-        wrapEl.appendChild(col);
-    }
-    overlayStage.replaceChildren(wrapEl);
-}
 const host = new SessionViewHost({
-    ctx,
-    viewId: "git",
-    overlayEl: overlayStage,
-    emptyIcon: "git-branch",
-    loadingTitle: "正在读取 Git 信息…",
+    ctx, viewId: "git", overlayEl: overlayStage, emptyIcon: "git-branch", loadingTitle: "正在读取 Git 信息…",
     acceptsTarget: (t) => t.kind === "commit",
     pendingHint: (ev) => (ev.target.kind === "commit" ? `提交 ${shortOid(ev.target.oid)}` : undefined),
     onModeChange: (m) => {
@@ -173,15 +189,17 @@ const host = new SessionViewHost({
         stage.hidden = !ok;
         overlayStage.hidden = ok;
         if (m === "loading")
-            renderGitSkeleton();
+            overlayStage.replaceChildren(buildGitSkeleton());
     },
     loadView: async (projectId, keepSelection, token) => {
         if (!keepSelection) {
             selectedDiff = null;
-            selectedCommit = null;
+            selectedCommits = [];
             selectedStash = null;
             selectedCommitFilePath = null;
+            uncommittedActive = false;
             inspectorOverlayOpen = false;
+            refTreeView.clearSelection();
             store.resetForReload();
         }
         try {
@@ -197,10 +215,7 @@ const host = new SessionViewHost({
             host.stopWatch();
             if (isNotGitRepoError(err)) {
                 host.setMode("not-repo");
-                overlayStage.replaceChildren(buildStateView({
-                    iconName: "git-branch", tone: "warn", title: "当前项目不是 Git 仓库",
-                    desc: "该目录不在任何 Git 工作树中，无法读取分支、改动与提交历史。",
-                }));
+                overlayStage.replaceChildren(buildNotRepoView());
             }
             else
                 showGitError("读取 Git 信息失败", err);
@@ -224,6 +239,8 @@ const host = new SessionViewHost({
             showGitError("读取 Git 状态失败", err);
             return "other";
         }
+        if (!keepSelection)
+            pickInitialSelection();
         renderAll(keepSelection);
         return "ready";
     },
@@ -232,17 +249,23 @@ const host = new SessionViewHost({
             return;
         const saved = restoredSession;
         restoredSession = undefined;
-        midTab = saved.tab;
-        narrowTab = saved.narrowTab;
-        if (saved.selectedCommitOid)
-            selectedCommit = findCommitByOid(store.commits, saved.selectedCommitOid) ?? null;
-        if (!selectedCommit && midTab === "history" && layoutMode === "wide" && store.commits[0])
-            selectedCommit = store.commits[0];
-        if (selectedCommit)
-            loadDetailFiles(selectedCommit.oid);
+        narrowTab = saved.narrowTab === "refs" ? "refs" : "log";
+        if (saved.selectedCommitOid) {
+            const hit = findCommitByOid(store.commits, saved.selectedCommitOid);
+            if (hit) {
+                selectedCommits = [hit];
+                uncommittedActive = false;
+            }
+        }
+        else if (saved.tab === "changes" && store.classified.totalChanges > 0 && !store.viewingTarget) {
+            uncommittedActive = true;
+            selectedCommits = [];
+        }
+        if (selectedCommits.length === 1)
+            loadDetailFiles(selectedCommits[0].oid);
         renderAll(true);
-        changesView.setScrollTop(saved.changesScrollTop);
-        historyView.setScrollTop(saved.historyScrollTop);
+        inspectorView.setChangesScrollTop(saved.changesScrollTop);
+        commitListView.setScrollTop(saved.historyScrollTop);
         refTreeView.setScrollTop(saved.refsScrollTop);
     },
     onExecuteOpen: async (ev) => { if (ev.target.kind === "commit")
@@ -261,63 +284,102 @@ const host = new SessionViewHost({
         if (host.mode !== "ready")
             return null;
         const selection = currentSelectionText();
-        return {
-            ...(selectedDiff?.path ? { path: selectedDiff.path } : {}),
-            ...(selectedCommit?.oid ? { commitOid: selectedCommit.oid } : {}),
-            ...(selection ? { selection } : {}),
-        };
+        const oid = selectedCommits.length === 1 ? selectedCommits[0]?.oid : undefined;
+        return { ...(selectedDiff?.path ? { path: selectedDiff.path } : {}), ...(oid ? { commitOid: oid } : {}), ...(selection ? { selection } : {}) };
     },
 });
 const store = new GitDataStore(ctx, () => host.project);
 const sessionBucket = new PersistedBucket(ctx, GIT_VIEW_STATE_KEY, host.session, parseGitSessionState);
 const refExpandedBucket = new PersistedBucket(ctx, GIT_REF_EXPANDED_KEY, host.project, parseRefExpandedList);
+const layoutBucket = new PersistedBucket(ctx, GIT_LAYOUT_STATE_KEY, host.project, parseGitLayoutState);
+const saveLayout = () => layoutBucket.save(layoutState, 180);
+const loadDetailFiles = (oid, force = false) => void store.loadCommitFiles(oid, force, (id, st) => inspectorView.updateFiles(id, st, selectedCommitFilePath));
+function pickInitialSelection() {
+    if (store.repoInfo?.subdir) {
+        uncommittedActive = true;
+        selectedCommits = [];
+        return;
+    }
+    if (store.commits[0]) {
+        uncommittedActive = false;
+        selectedCommits = [store.commits[0]];
+        loadDetailFiles(store.commits[0].oid);
+    }
+    else if (store.classified.totalChanges > 0) {
+        uncommittedActive = true;
+        selectedCommits = [];
+    }
+}
+const currentLocalBranchName = () => store.refs.find((r) => !r.remote && r.current)?.name ?? null;
+const resolveUpdateTargets = () => {
+    const picked = refTreeView.selectedLocalBranches();
+    if (picked.length > 0)
+        return picked;
+    const cur = currentLocalBranchName();
+    return cur ? [cur] : [];
+};
+const resolvePushTarget = () => refTreeView.selectionCount() > 1 ? null : (refTreeView.singleSelectedLocalBranch() ?? currentLocalBranchName());
+const writeHooks = {
+    onProgress: (text) => statusBar.showBusy(text),
+    onBusyChange: () => { renderRefTree(true); syncToolbar(); },
+};
+const runUpdate = async (branches) => statusBar.showFeedback(await store.runUpdateBranches(branches, writeHooks));
+const runPush = async (branch) => statusBar.showFeedback(await store.runPushBranch(branch, writeHooks));
+function openRefContextMenu(ev) {
+    showRefTreeContextMenu({
+        menu: contextMenu, ev, currentLocalBranch: currentLocalBranchName(), isViewingForeign: Boolean(store.viewingTarget),
+        canBrowseHistory: store.canUseBranchHistory, canWrite: store.canWrite, isSubdir: Boolean(store.repoInfo?.subdir),
+        onAction: handleMenuAction,
+    });
+}
+function handleMenuAction(action, row) {
+    if (action.id === "return-head") {
+        void switchHistoryTarget(null);
+        return;
+    }
+    if (action.id === "view-history") {
+        if (row.kind === "branch")
+            void switchHistoryTarget(historyTargetFromRef(row.ref));
+        else if (row.kind === "worktree") {
+            const t = historyTargetFromWorktree(row.worktree);
+            if (t !== "unavailable")
+                void switchHistoryTarget(t);
+        }
+        return;
+    }
+    if (action.id === "view-stash" && row.kind === "stash")
+        selectStash(row.stash);
+    else if (action.id === "update-branches" && action.branches?.length)
+        void runUpdate(action.branches);
+    else if (action.id === "push-branch" && action.branch)
+        void runPush(action.branch);
+    else if (action.id === "toggle-node")
+        refTreeView.toggleNodeByRow(row);
+    else if (action.id === "expand-all")
+        refTreeView.expandAll();
+    else if (action.id === "collapse-all")
+        refTreeView.collapseAll();
+    else if (action.id === "clear-selection")
+        refTreeView.clearSelection();
+}
 function persistSession() {
     if (!host.session || host.mode !== "ready")
         return;
     const vt = store.viewingTarget;
+    const onlyCommit = selectedCommits.length === 1 ? selectedCommits[0] : undefined;
     sessionBucket.save({
-        tab: midTab,
-        narrowTab,
-        ...(selectedCommit?.oid ? { selectedCommitOid: selectedCommit.oid } : {}),
-        ...(vt
-            ? { viewingRef: vt.ref, viewingKind: vt.kind, ...(vt.kind === "branch" ? { viewingRemote: vt.remote } : {}) }
-            : {}),
-        changesScrollTop: Math.round(changesView.scrollTop),
-        historyScrollTop: Math.round(historyView.scrollTop),
+        tab: uncommittedActive ? "changes" : "history",
+        narrowTab: narrowTab === "refs" ? "refs" : "history",
+        ...(onlyCommit?.oid ? { selectedCommitOid: onlyCommit.oid } : {}),
+        ...(vt ? { viewingRef: vt.ref, viewingKind: vt.kind, ...(vt.kind === "branch" ? { viewingRemote: vt.remote } : {}) } : {}),
+        changesScrollTop: Math.round(inspectorView.changesScrollTop),
+        historyScrollTop: Math.round(commitListView.scrollTop),
         refsScrollTop: Math.round(refTreeView.scrollTop),
     });
 }
-function renderMidContext() {
-    const banner = store.buildHistoryBanner();
-    midContextEl.classList.toggle("is-history", midTab === "history" || banner.isForeign);
-    midBranchChip.classList.toggle("is-foreign", banner.isForeign);
-    midBranchChip.classList.toggle("is-loading", Boolean(banner.loading));
-    midBranchChip.replaceChildren(icon(banner.icon, "ic-xs"), el("span", "", banner.label));
-    midBranchChip.title = banner.title;
-    midComparePill.hidden = !banner.isForeign || !banner.compareText;
-    if (banner.compareText) {
-        midComparePill.textContent = banner.compareText;
-        midComparePill.title = banner.compareTitle ?? "";
-    }
-    midReturnBtn.hidden = !banner.isForeign;
-    midReturnBtn.title = `回到当前检出分支 ${store.branchInfo.label}`;
-}
-function selectCommit(commit, openOverlayOnNarrow) {
-    selectedStash = null;
-    selectedCommit = commit;
-    selectedCommitFilePath = null;
-    historyView.setSelectedOid(commit.oid);
-    if (openOverlayOnNarrow && layoutMode !== "wide")
-        inspectorOverlayOpen = true;
-    renderRefTree(true);
-    loadDetailFiles(commit.oid);
-    renderInspector();
-    syncLayout();
-    persistSession();
-    host.pushViewNow();
-}
 function selectStash(stash) {
     selectedStash = stash;
+    uncommittedActive = false;
     selectedCommitFilePath = null;
     if (layoutMode !== "wide")
         inspectorOverlayOpen = true;
@@ -329,122 +391,111 @@ function selectStash(stash) {
 async function switchHistoryTarget(nextTarget) {
     selectedStash = null;
     selectedCommitFilePath = null;
-    midTab = "history";
-    narrowTab = "history";
+    uncommittedActive = false;
+    if (layoutMode === "narrow")
+        narrowTab = "log";
     if (layoutMode !== "wide")
         inspectorOverlayOpen = false;
-    const res = await store.switchTarget(nextTarget, () => { renderMidContext(); syncTabs(); renderRefTree(true); });
+    const res = await store.switchTarget(nextTarget, () => { renderCommitList(true); renderRefTree(true); });
     if (res === "stale")
         return;
     if (res === "same") {
-        syncTabs();
+        syncLayout();
         renderRefTree(true);
         renderInspector();
         persistSession();
         return;
     }
-    const kept = selectedCommit ? findCommitByOid(store.commits, selectedCommit.oid) : undefined;
-    selectedCommit = kept ?? (layoutMode === "wide" ? (store.commits[0] ?? null) : null);
-    if (selectedCommit)
-        loadDetailFiles(selectedCommit.oid);
+    const prevOid = selectedCommits.length === 1 ? selectedCommits[0]?.oid : undefined;
+    const kept = prevOid ? findCommitByOid(store.commits, prevOid) : undefined;
+    selectedCommits = kept ? [kept] : store.commits[0] ? [store.commits[0]] : [];
+    if (selectedCommits.length === 1)
+        loadDetailFiles(selectedCommits[0].oid);
     renderAll(false);
     refTreeView.revealViewing();
     persistSession();
     host.pushViewNow();
 }
-function syncTabs() {
-    const isChanges = midTab === "changes";
-    const changeCount = store.classified.totalChanges === 0 ? "" : formatCount(store.classified.totalChanges);
-    const histLabel = store.commits.length === 0 ? "" : formatCount(store.commits.length, { partial: store.hasMoreCommits });
-    const refTotal = store.refs.length + store.worktrees.length + store.stashes.length;
-    const refLabel = refTotal === 0 ? "" : formatCount(refTotal);
-    mTabChanges.set(isChanges, changeCount);
-    mTabHistory.set(!isChanges, histLabel);
-    nTabChanges.set(narrowTab === "changes", changeCount);
-    nTabHistory.set(narrowTab === "history", histLabel);
-    nTabRefs.set(narrowTab === "refs", refLabel);
-    changesView.rootEl.hidden = layoutMode === "narrow" ? narrowTab !== "changes" : !isChanges;
-    historyView.rootEl.hidden = layoutMode === "narrow" ? narrowTab !== "history" : isChanges;
-    renderMidContext();
-    syncLayout();
+const applyPaneSizes = () => applyGitPaneSizes({
+    layoutMode, viewportWidth, narrowTab, layout: layoutState, refsCol, inspectorEl: inspectorView.rootEl, leftSplitter, rightSplitter,
+});
+function syncToolbar() {
+    const upd = resolveUpdateTargets();
+    toolRail.sync({
+        refsCollapsed: layoutState.refsCollapsed, canWrite: store.canWrite,
+        updateTargetLabel: upd.length > 1 ? `${upd.length} 个本地分支` : (upd[0] ?? null),
+        pushTargetLabel: resolvePushTarget(), busy: store.writeInFlight,
+    });
 }
 function syncLayout() {
     app.classList.toggle("is-wide", layoutMode === "wide");
     app.classList.toggle("is-medium", layoutMode === "medium");
     app.classList.toggle("is-narrow", layoutMode === "narrow");
-    refsCol.hidden = layoutMode === "narrow" && narrowTab !== "refs";
+    toolRail.rootEl.hidden = layoutMode === "narrow";
     midCol.hidden = layoutMode === "narrow" && narrowTab === "refs";
+    const histLabel = store.commits.length === 0 ? "" : formatCount(store.commits.length, { partial: store.hasMoreCommits });
+    const refTotal = store.refs.length + store.worktrees.length + store.stashes.length;
+    nTabLog.set(narrowTab === "log", histLabel);
+    nTabRefs.set(narrowTab === "refs", refTotal === 0 ? "" : formatCount(refTotal));
+    applyPaneSizes();
     inspectorView.setOverlayMode(layoutMode !== "wide", inspectorOverlayOpen);
+    syncToolbar();
 }
 function renderRefTree(preserveScroll) {
     const viewingRowId = resolveViewingRowId({
-        canUse110: store.canUseBranchHistory,
-        target: store.viewingTarget,
-        selectedStash,
-        refs: store.refs,
-        worktrees: store.worktrees,
-        onHistoryTab: midTab === "history",
+        canUse110: store.canUseBranchHistory, target: store.viewingTarget, selectedStash,
+        refs: store.refs, worktrees: store.worktrees, onHistoryTab: true,
     });
     refTreeView.update({
-        isSubdir: Boolean(store.repoInfo?.subdir),
-        refs: store.refs,
-        worktrees: store.worktrees,
-        stashes: store.stashes,
-        viewingRowId,
-        canBrowseRefs: store.canUseBranchHistory,
+        isSubdir: Boolean(store.repoInfo?.subdir), refs: store.refs, worktrees: store.worktrees, stashes: store.stashes,
+        currentBranchLabel: store.branchInfo.label, viewingRowId,
+        viewingIsCurrent: store.canUseBranchHistory && !store.viewingTarget && !selectedStash,
+        canBrowseRefs: store.canUseBranchHistory, busyBranches: store.busyBranches,
         ...(store.refsError ? { refsError: store.refsError } : {}),
         ...(store.wtError ? { wtError: store.wtError } : {}),
         ...(store.stashError ? { stashError: store.stashError } : {}),
         preserveScroll,
     });
 }
-function renderInspector() {
-    if (selectedStash) {
-        inspectorView.renderStash(selectedStash, store.getFilesState(selectedStash.oid), selectedCommitFilePath);
-        return;
-    }
-    if (selectedCommit && (midTab === "history" || inspectorOverlayOpen)) {
-        inspectorView.renderCommit(selectedCommit, store.repoInfo, store.getFilesState(selectedCommit.oid), selectedCommitFilePath);
-    }
-    else {
-        inspectorView.renderSummary(store.branchInfo, store.repoInfo, store.classified);
-    }
-}
-function renderAll(preserveScroll = true) {
+function renderCommitList(preserveScroll) {
     const cmp = store.compareCurrent();
-    changesView.update(store.classified, selectedDiff, preserveScroll);
-    historyView.update({
-        isSubdir: Boolean(store.repoInfo?.subdir),
-        commits: store.commits,
-        selectedOid: selectedCommit?.oid ?? null,
-        hasMore: store.hasMoreCommits,
-        loadingMore: store.loadingMoreCommits,
-        banner: store.buildHistoryBanner(),
-        hasCompare: Boolean(cmp?.comparable),
-        ...(cmp?.comparable ? { uniqueOids: cmp.uniqueOids } : {}),
-        ...(store.logError ? { error: store.logError } : {}),
-        preserveScroll,
+    commitListView.update({
+        isSubdir: Boolean(store.repoInfo?.subdir), commits: store.commits, refs: store.refs,
+        classified: store.classified, uncommittedActive, selectedOids: selectedCommits.map((c) => c.oid),
+        hasMore: store.hasMoreCommits, loadingMore: store.loadingMoreCommits, banner: store.buildHistoryBanner(),
+        hasCompare: Boolean(cmp?.comparable), ...(cmp?.comparable ? { uniqueOids: cmp.uniqueOids } : {}),
+        ...(store.logError ? { error: store.logError } : {}), preserveScroll,
     });
-    renderRefTree(preserveScroll);
-    syncTabs();
-    renderInspector();
 }
+function renderInspector() {
+    if (selectedStash)
+        inspectorView.renderStash(selectedStash, store.getFilesState(selectedStash.oid), selectedCommitFilePath);
+    else if (uncommittedActive || selectedCommits.length === 0)
+        inspectorView.renderUncommitted(store.branchInfo, store.repoInfo, store.classified, selectedDiff, true);
+    else if (selectedCommits.length > 1)
+        inspectorView.renderMultiCommits(selectedCommits);
+    else
+        inspectorView.renderCommit(selectedCommits[0], store.repoInfo, store.getFilesState(selectedCommits[0].oid), selectedCommitFilePath);
+}
+const renderAll = (preserveScroll = true) => { renderCommitList(preserveScroll); renderRefTree(preserveScroll); renderInspector(); syncLayout(); };
 async function openCommitByOid(oid) {
     if (!host.project)
         return;
     selectedStash = null;
-    midTab = "history";
-    narrowTab = "history";
-    const hit = await store.findOrFetchCommit(oid);
-    selectedCommit = hit ?? null;
+    uncommittedActive = false;
     selectedCommitFilePath = null;
+    if (layoutMode === "narrow")
+        narrowTab = "log";
+    const hit = await store.findOrFetchCommit(oid);
+    selectedCommits = hit ? [hit] : [];
     if (layoutMode !== "wide")
         inspectorOverlayOpen = true;
     if (hit)
         loadDetailFiles(hit.oid);
     renderAll(true);
-    if (!hit)
-        inspectorView.renderCommitMissing(oid, Boolean(store.repoInfo?.subdir), store.branchInfo, store.repoInfo);
+    if (!hit) {
+        inspectorView.renderNotice(store.repoInfo?.subdir ? "子目录项目无法查看整仓提交" : "未在当前历史中找到该提交", store.repoInfo?.subdir ? "项目位于 Git 仓库子目录中。" : "该提交可能位于其他分支或已被清理。", oid);
+    }
     persistSession();
     host.pushViewNow();
 }
@@ -466,52 +517,66 @@ const refreshCoalescer = new GitRefreshCoalescer(async (flags) => {
     }
 });
 const onKeyDown = (ev) => {
-    if (ev.key === "Escape" && inspectorOverlayOpen) {
+    if (ev.key === "Escape" && !contextMenu.isOpen && inspectorOverlayOpen) {
         inspectorOverlayOpen = false;
         syncLayout();
     }
 };
 document.addEventListener("keydown", onKeyDown);
 const stopSize = observeSize(app, ctx, ({ width, height }) => {
+    viewportWidth = width;
     const next = width >= WIDE_BREAKPOINT ? "wide" : width >= MEDIUM_BREAKPOINT ? "medium" : "narrow";
     if (next !== layoutMode) {
         layoutMode = next;
         if (next === "wide")
             inspectorOverlayOpen = false;
-        syncTabs();
-        renderInspector();
     }
-    app.classList.toggle("is-short", height < 200);
+    app.classList.toggle("is-short", height < 230);
+    syncLayout();
 });
 ctx.onDispose?.(() => {
     refreshCoalescer.cancel();
     stopSize();
+    contextMenu.dispose();
     sessionBucket.dispose();
     refExpandedBucket.dispose();
-    changesView.dispose();
-    historyView.dispose();
+    layoutBucket.dispose();
+    commitListView.dispose();
     refTreeView.dispose();
     inspectorView.dispose();
     document.removeEventListener("keydown", onKeyDown);
     host.dispose();
 });
-globalThis.__WORKSPACE_METRICS__ = () => ({
-    view: "git",
-    refTotalRows: refTreeView.totalRowCount(),
-    refMountedRows: refTreeView.mountedRowCount(),
-    ...inspectorView.getMetrics(),
-    viewingRef: store.viewingTarget?.ref ?? null,
-    layoutMode,
+registerGitDebugHooks({
+    getMetrics: () => ({
+        view: "git", refTotalRows: refTreeView.totalRowCount(), refMountedRows: refTreeView.mountedRowCount(),
+        commitTotalRows: commitListView.totalRowCount(), commitMountedRows: commitListView.mountedRowCount(),
+        ...inspectorView.getMetrics(), viewingRef: store.viewingTarget?.ref ?? null, layoutMode,
+    }),
+    ctrl: {
+        collapseRefs: () => refTreeView.collapseAll(), expandRefs: () => refTreeView.expandAll(),
+        setRefFilter: (q) => refTreeView.setFilter(q), setCommitSearch: (q) => commitListView.setSearch(q),
+        selectBranches: (ids) => refTreeView.setSelectedRowIds(ids),
+        expandCommitFiles: () => inspectorView.expandAllFiles(),
+        selectCommits: (oids) => {
+            const picked = store.commits.filter((c) => oids.includes(c.oid));
+            selectedCommits = picked;
+            uncommittedActive = false;
+            selectedStash = null;
+            commitListView.setSelectedOids(picked.map((c) => c.oid), false);
+            renderInspector();
+        },
+        triggerUpdate: (branches) => runUpdate(branches), triggerPush: (branch) => runPush(branch),
+    },
 });
-globalThis.__GIT_TEST_CTRL__ = {
-    collapseRefs: () => refTreeView.collapseAll(),
-    expandRefs: () => refTreeView.expandAllSections(),
-    setRefFilter: (q) => refTreeView.setFilter(q),
-};
-syncTabs();
+syncLayout();
 await host.start(async () => {
-    const [savedSess, savedRefExp] = await Promise.all([sessionBucket.load(), refExpandedBucket.load()]);
+    const [savedSess, savedRefExp, savedLayout] = await Promise.all([sessionBucket.load(), refExpandedBucket.load(), layoutBucket.load()]);
     restoredSession = savedSess;
     if (savedRefExp)
         refTreeView.setSavedExpanded(savedRefExp);
+    if (savedLayout) {
+        layoutState = savedLayout;
+        inspectorView.setLayout(layoutState.detailSplit, layoutState.detailCollapsed);
+    }
 });

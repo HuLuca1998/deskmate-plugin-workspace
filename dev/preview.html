@@ -85,6 +85,31 @@
           <button type="button" class="host-btn" data-api="1.10">宿主 1.10</button>
           <button type="button" class="host-btn" data-api="1.9">宿主 1.9</button>
         </div>
+        <div class="host-group" role="group" aria-label="Git 写权限">
+          <button type="button" class="host-btn" data-gitwrite="1">Git写:开</button>
+          <button type="button" class="host-btn" data-gitwrite="0">Git写:关</button>
+        </div>
+        <div class="host-group" role="group" aria-label="写操作仿真结果">
+          <select id="updateResultSel" class="host-btn" title="仿真 git.update 返回">
+            <option value="updated">更新: 成功</option>
+            <option value="upToDate">更新: 已最新</option>
+            <option value="diverged">更新: 已分叉</option>
+            <option value="noUpstream">更新: 无上游</option>
+            <option value="checkedOutElsewhere">更新: 别的工作树签出</option>
+            <option value="40303">更新: 40303 没授权</option>
+            <option value="42206">更新: 42206 危险配置</option>
+          </select>
+          <select id="pushResultSel" class="host-btn" title="仿真 git.push 返回">
+            <option value="pushed">推送: 已推送</option>
+            <option value="forced">推送: 已强推</option>
+            <option value="cancelled">推送: 已取消</option>
+            <option value="stale">推送: 已过期</option>
+            <option value="upToDate">推送: 已最新</option>
+            <option value="rejected">推送: 远端拒绝</option>
+            <option value="40303">推送: 40303 没授权</option>
+            <option value="42206">推送: 42206 危险配置</option>
+          </select>
+        </div>
         <div class="host-group" role="group" aria-label="深浅主题">
           <button type="button" class="host-btn" data-scheme="dark">深色</button>
           <button type="button" class="host-btn" data-scheme="light">浅色</button>
@@ -163,14 +188,18 @@
       let currentScheme = params.get("theme") === "light" ? "light" : "dark";
       let authMode = params.get("auth") === "denied" ? "denied" : "granted";
       let apiMode = params.get("api") === "1.9" ? "1.9" : "1.10";
+      let gitWriteEnabled = params.get("gitWrite") !== "0";
       const sessionId = params.get("session") || "chat-demo-1";
       const projectId = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
       const failMode = params.get("fail") || "";
       const withConflict = params.get("conflict") === "1";
       const branchCount = Number(params.get("branches") || "0");
+      const commitCount = Number(params.get("commits") || "0");
       const withRecent = params.get("recent") === "1";
       const cleanTree = params.get("clean") === "1";
+      const initUpdateResult = params.get("updateResult") || "updated";
+      const initPushResult = params.get("pushResult") || "pushed";
 
       const shell = document.getElementById("shell");
       const panelEl = document.querySelector(".host-panel");
@@ -285,7 +314,8 @@
       let pageVisible = params.get("visible") !== "0";
       const visListeners = new Set();
       const watchListeners = new Map();
-      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commitFiles: 0 };
+      let watchSeq = 1;
+      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commitFiles: 0, update: 0, push: 0 };
 
       function apiErr(code, message, paramsObj) {
         const err = new Error(message);
@@ -294,7 +324,22 @@
         return err;
       }
 
-      const mockGit = createMockGit110(fixture, syntheticRefs, apiErr);
+      const mockGit = createMockGit110(fixture, syntheticRefs, apiErr, {
+        commitCount,
+        updateResult: initUpdateResult,
+        pushResult: initPushResult,
+        fastWrite: embed,
+        onInvalidate(gitFlags) {
+          const set = watchListeners.get(projectId);
+          if (!set) return;
+          const notice = {
+            project: projectId, epoch: 1, seq: ++watchSeq,
+            invalidatedDirs: [], invalidatedFiles: [], dirsOnly: false,
+            git: gitFlags, resyncRequired: false,
+          };
+          for (const fn of set) fn(notice);
+        },
+      });
 
       function ensureGranted(project) {
         if (!grantedSet.has(project)) throw apiErr(40303, "err.workspace.notGranted", { project, cap: "files" });
@@ -344,6 +389,7 @@
         if (set) for (const fn of set) fn(notice);
       };
       window.__DESKMATE_DEV_CALLS__ = () => ({ ...callCounts });
+      window.__DESKMATE_DEV_SET_WRITE_RESULT__ = (cfg) => mockGit.setWriteConfig(cfg);
 
       function createMockCtx() {
         const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
@@ -355,7 +401,10 @@
           view: { id: currentView, session: sessionId, project: projectId },
           api: {
             version: hostVersion,
-            granted: { hosts: [], media: false, pet: false, systemMonitor: false, tools: true, workspace: { files: true, git: true } },
+            granted: {
+              hosts: [], media: false, pet: false, systemMonitor: false, tools: true,
+              workspace: { files: true, git: true, ...(is110 && gitWriteEnabled ? { gitWrite: true } : {}) },
+            },
           },
           async open(target, opts = {}) {
             ensureGranted(target.project);
@@ -456,6 +505,8 @@
               }
               const skip = opts.skip ?? 0;
               const list = mockGit.resolveLog(opts.ref);
+              // 压测模式（?commits=1000）首屏返回全量，便于直接测量 1000 条提交虚拟滚动帧间隔
+              if (commitCount >= 1000 && skip === 0 && !opts.ref) return list;
               return list.slice(skip, skip + (opts.limit ?? 50));
             },
             ...(is110
@@ -464,6 +515,18 @@
                     callCounts.commitFiles++;
                     ensureGranted(project);
                     return mockGit.resolveCommitFiles(opts?.commit);
+                  },
+                  async update(project, opts) {
+                    callCounts.update++;
+                    ensureGranted(project);
+                    if (!gitWriteEnabled) throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
+                    return mockGit.runUpdate(opts?.branch);
+                  },
+                  async push(project, opts) {
+                    callCounts.push++;
+                    ensureGranted(project);
+                    if (!gitWriteEnabled) throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
+                    return mockGit.runPush(opts?.branch);
                   },
                 }
               : {}),
@@ -541,6 +604,7 @@
         document.getElementById("hostTitle").textContent = `Deskmate 仿宿主 ${apiMode}`;
         document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("is-on", b.dataset.view === currentView));
         document.querySelectorAll("[data-api]").forEach((b) => b.classList.toggle("is-on", b.dataset.api === apiMode));
+        document.querySelectorAll("[data-gitwrite]").forEach((b) => b.classList.toggle("is-on", b.dataset.gitwrite === (gitWriteEnabled ? "1" : "0")));
         document.querySelectorAll("[data-scheme]").forEach((b) => b.classList.toggle("is-on", b.dataset.scheme === currentScheme));
         document.querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("is-on", b.dataset.auth === authMode));
       }
@@ -573,6 +637,11 @@
 
       document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { currentView = b.dataset.view; syncHostUI(); loadPage(); }));
       document.querySelectorAll("[data-api]").forEach((b) => b.addEventListener("click", () => { apiMode = b.dataset.api; syncHostUI(); loadPage(); }));
+      document.querySelectorAll("[data-gitwrite]").forEach((b) => b.addEventListener("click", () => { gitWriteEnabled = b.dataset.gitwrite === "1"; syncHostUI(); loadPage(); }));
+      const updSel = document.getElementById("updateResultSel");
+      const pushSel = document.getElementById("pushResultSel");
+      if (updSel) { updSel.value = initUpdateResult; updSel.addEventListener("change", () => mockGit.setWriteConfig({ updateResult: updSel.value })); }
+      if (pushSel) { pushSel.value = initPushResult; pushSel.addEventListener("change", () => mockGit.setWriteConfig({ pushResult: pushSel.value })); }
       document.querySelectorAll("[data-scheme]").forEach((b) => b.addEventListener("click", () => { currentScheme = b.dataset.scheme; syncHostUI(); }));
       document.querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => {
         authMode = b.dataset.auth; grantedSet.clear();
