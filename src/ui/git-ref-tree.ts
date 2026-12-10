@@ -1,28 +1,45 @@
 /**
- * Git 引用树组件（git.html 左栏 / 窄屏「分支」标签使用）：
- * - 基于 ref-tree.ts（复用 tree.ts 的路径树与单孩子合并）渲染 24px 固定行高虚拟树；
- * - 顶层四节可折叠（本地分支 / 远程分支 / 工作树 / Stash），带真实计数与筛选 `M / N`；
- * - 展开/折叠状态按项目持久化到 ctx.data，筛选结束后原样恢复展开态与滚动位置；
- * - 支持方向键导航、回车收展与「全部折叠」。
+ * GoLand 风格 Git 分支树组件（git.html 左栏 / 窄屏「分支」标签使用）：
+ * - 顶行固定「HEAD (当前分支)」，四节可折叠：本地、远程（默认分支标星）、工作树、Stash；
+ * - 支持 ⌘/Ctrl 增减多选、Shift 连选、⌘A 全选与 Esc 清空（多选态不持久化）；
+ * - 支持鼠标右键与键盘 ContextMenu / Shift+F10 打开右键菜单，且不改变正在查看的分支；
+ * - 正在执行更新/推送的分支在行内显示旋转加载环，绝不遮挡整页。
  */
-import { formatCount, formatRelativeTime, shortOid } from "../core/format.ts";
+import { formatCount } from "../core/format.ts";
 import {
-  defaultExpandedRefIds, flattenRefTree, SECTION_IDS, toggleRefNode, type RefTreeRow,
+  applySelectionClick, emptySelection, orderedSelectedIds, pruneSelection,
+  selectAllIds, singleSelection, type MultiSelectState,
+} from "../core/multi-select.ts";
+import {
+  defaultExpandedRefIds, flattenRefTree, HEAD_ROW_ID, SECTION_IDS, toggleRefNode,
+  type RefTreeRow,
 } from "../core/ref-tree.ts";
 import { computeTreeKeyAction } from "../core/tree.ts";
 import type { WorkspaceRef, WorkspaceStash, WorkspaceWorktree } from "../sdk/deskmate.ts";
+import { renderRefTreeRow } from "./git-ref-row.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { VirtualList } from "./virtual-list.ts";
 
 export const REF_ROW_HEIGHT = 24;
-const REF_INDENT_STEP = 12;
+
+export interface RefContextMenuEvent {
+  row: RefTreeRow;
+  x: number;
+  y: number;
+  inMultiSelection: boolean;
+  selectedLocalBranches: string[];
+  returnFocusEl: HTMLElement | null;
+}
 
 export interface RefTreeCallbacks {
   onExpandedChange: (expanded: string[]) => void;
   onScrollChange: (scrollTop: number) => void;
+  onSelectHead: () => void;
   onSelectBranch: (ref: WorkspaceRef) => void;
   onSelectWorktree: (worktree: WorkspaceWorktree) => void;
   onSelectStash: (stash: WorkspaceStash) => void;
+  onSelectionChange: () => void;
+  onContextMenu: (ev: RefContextMenuEvent) => void;
 }
 
 export class GitRefTreeView {
@@ -38,12 +55,15 @@ export class GitRefTreeView {
   private refs: readonly WorkspaceRef[] = [];
   private worktrees: readonly WorkspaceWorktree[] = [];
   private stashes: readonly WorkspaceStash[] = [];
+  private currentBranchLabel?: string;
   private isSubdir = false;
   private refsError?: string;
   private wtError?: string;
   private stashError?: string;
   private viewingRowId: string | null = null;
+  private viewingIsCurrent = true;
   private canBrowseRefs = false;
+  private busyBranches: ReadonlySet<string> = new Set();
 
   private expanded = new Set<string>();
   private hasInitExpanded = false;
@@ -51,6 +71,8 @@ export class GitRefTreeView {
   private filterTimer: ReturnType<typeof setTimeout> | null = null;
   private preFilterSnap: { expanded: Set<string>; scrollTop: number } | null = null;
   private rows: RefTreeRow[] = [];
+  private allExpandableIds: string[] = [];
+  private selection: MultiSelectState = emptySelection();
 
   constructor(callbacks: RefTreeCallbacks) {
     this.callbacks = callbacks;
@@ -61,19 +83,13 @@ export class GitRefTreeView {
     this.filterInput = document.createElement("input");
     this.filterInput.type = "search";
     this.filterInput.className = "filter-input";
-    this.filterInput.placeholder = "筛选分支 / Stash…";
+    this.filterInput.placeholder = "分支或标签";
     this.filterInput.setAttribute("aria-label", "筛选分支、工作树与 Stash");
     this.countEl.hidden = true;
     this.clearBtn = iconButton("x", "清空分支筛选", () => this.clearFilter(), "filter-clear");
     this.clearBtn.hidden = true;
     filterBox.append(this.filterInput, this.countEl, this.clearBtn);
-
-    const collapseBtn = iconButton("collapse-all", "折叠全部分支目录", () => {
-      this.expanded.clear();
-      this.rebuild(false);
-      this.callbacks.onExpandedChange([]);
-    });
-    head.append(filterBox, collapseBtn);
+    head.appendChild(filterBox);
 
     this.filterInput.addEventListener("input", () => {
       const val = this.filterInput.value;
@@ -111,7 +127,9 @@ export class GitRefTreeView {
 
     this.listEl.setAttribute("role", "tree");
     this.listEl.setAttribute("aria-label", "Git 分支、工作树与 Stash 树");
+    this.listEl.setAttribute("aria-multiselectable", "true");
     this.listEl.addEventListener("keydown", (ev) => this.handleKeyDown(ev));
+    this.listEl.addEventListener("contextmenu", (ev) => this.handleContextMenu(ev));
     this.listEl.addEventListener("scroll", () => {
       if (!this.filterQuery) this.callbacks.onScrollChange(this.listEl.scrollTop);
     }, { passive: true });
@@ -121,7 +139,7 @@ export class GitRefTreeView {
       rowHeight: REF_ROW_HEIGHT,
       overscan: 6,
       renderRow: (row) => this.renderRow(row),
-      onClick: (row) => this.activateRow(row),
+      onClick: (row, _idx, ev) => this.activateRow(row, ev),
     });
 
     this.rootEl.append(head, this.listEl);
@@ -131,8 +149,42 @@ export class GitRefTreeView {
   setScrollTop(top: number): void { this.listEl.scrollTop = Math.max(0, top); }
   totalRowCount(): number { return this.rows.length; }
   mountedRowCount(): number { return this.vlist.mountedRowCount(); }
+  selectionCount(): number { return this.selection.selectedIds.size; }
 
-  /** 从 ctx.data 注入按项目记忆的展开状态；若首次访问则按当前分支自动展开。 */
+  /** 返回当前选中的本地分支名列表（按树展示顺序）。 */
+  selectedLocalBranches(): string[] {
+    const orderedIds = this.selectableRowIds();
+    const picked = orderedSelectedIds(this.selection, orderedIds);
+    const out: string[] = [];
+    for (const id of picked) {
+      if (id.startsWith("local:ref:")) out.push(id.slice("local:ref:".length));
+    }
+    return out;
+  }
+
+  /** 返回当前唯一选中的本地分支名（仅单选且为本地分支时非空）。 */
+  singleSelectedLocalBranch(): string | null {
+    if (this.selection.selectedIds.size !== 1) return null;
+    const only = this.selection.selectedIds.values().next().value;
+    return typeof only === "string" && only.startsWith("local:ref:") ? only.slice("local:ref:".length) : null;
+  }
+
+  clearSelection(): void {
+    if (this.selection.selectedIds.size === 0) return;
+    this.selection = emptySelection();
+    this.rebuild(true);
+    this.callbacks.onSelectionChange();
+  }
+
+  /** 供测试或键盘批量多选使用：直接设置选中的分支行 ID 集合。 */
+  setSelectedRowIds(ids: readonly string[]): void {
+    const valid = new Set(this.selectableRowIds());
+    const next = new Set(ids.filter((id) => valid.has(id)));
+    this.selection = { selectedIds: next, anchorId: ids[0] ?? null };
+    this.rebuild(true);
+    this.callbacks.onSelectionChange();
+  }
+
   setSavedExpanded(ids: readonly string[] | undefined): void {
     if (ids) {
       this.expanded = new Set(ids);
@@ -160,13 +212,42 @@ export class GitRefTreeView {
     this.callbacks.onExpandedChange([]);
   }
 
-  expandAllSections(): void {
-    this.expanded.add(SECTION_IDS.local);
-    this.expanded.add(SECTION_IDS.remote);
-    this.expanded.add(SECTION_IDS.worktrees);
-    this.expanded.add(SECTION_IDS.stashes);
+  expandAll(): void {
+    for (const id of this.allExpandableIds) this.expanded.add(id);
     this.rebuild(true);
-    this.callbacks.onExpandedChange([...this.expanded]);
+    this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+  }
+
+  /** 定位并滚入当前检出分支（GoLand 工具列「定位当前分支」按钮）。 */
+  locateCurrent(): void {
+    if (this.filterQuery.trim()) this.clearFilter();
+    const cur = this.refs.find((r) => !r.remote && r.current);
+    const targetId = cur ? `local:ref:${cur.name}` : HEAD_ROW_ID;
+    const changed = this.expandAncestorsForRowId(targetId);
+    if (changed) {
+      this.rebuild(true);
+      this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+    }
+    const idx = this.rows.findIndex((r) => r.id === targetId);
+    if (idx >= 0) this.focusRowAt(idx);
+  }
+
+  toggleNodeByRow(row: RefTreeRow): void {
+    if ((row.kind !== "section" && row.kind !== "folder") || this.filterQuery.trim()) return;
+    toggleRefNode(this.expanded, row);
+    this.rebuild(true);
+    this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+  }
+
+  revealViewing(): void {
+    if (!this.viewingRowId || this.filterQuery.trim()) return;
+    const changed = this.expandAncestorsForRowId(this.viewingRowId);
+    if (changed) {
+      this.rebuild(true);
+      this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+    }
+    const idx = this.rows.findIndex((r) => r.id === this.viewingRowId);
+    if (idx >= 0) this.vlist.scrollToIndex(idx);
   }
 
   update(opts: {
@@ -174,8 +255,11 @@ export class GitRefTreeView {
     refs: readonly WorkspaceRef[];
     worktrees: readonly WorkspaceWorktree[];
     stashes: readonly WorkspaceStash[];
+    currentBranchLabel?: string;
     viewingRowId?: string | null;
+    viewingIsCurrent?: boolean;
     canBrowseRefs?: boolean;
+    busyBranches?: ReadonlySet<string>;
     refsError?: string;
     wtError?: string;
     stashError?: string;
@@ -185,8 +269,11 @@ export class GitRefTreeView {
     this.refs = opts.refs;
     this.worktrees = opts.worktrees;
     this.stashes = opts.stashes;
+    this.currentBranchLabel = opts.currentBranchLabel;
     this.viewingRowId = opts.viewingRowId ?? null;
+    this.viewingIsCurrent = Boolean(opts.viewingIsCurrent);
     this.canBrowseRefs = Boolean(opts.canBrowseRefs);
+    this.busyBranches = opts.busyBranches ?? new Set();
     this.refsError = opts.refsError;
     this.wtError = opts.wtError;
     this.stashError = opts.stashError;
@@ -202,6 +289,10 @@ export class GitRefTreeView {
     this.vlist.dispose();
   }
 
+  private selectableRowIds(): string[] {
+    return this.rows.filter((r) => r.kind === "branch").map((r) => r.id);
+  }
+
   private clearFilter(): void {
     if (this.filterTimer !== null) { clearTimeout(this.filterTimer); this.filterTimer = null; }
     this.filterInput.value = "";
@@ -214,51 +305,34 @@ export class GitRefTreeView {
     const snap = this.preFilterSnap;
     this.preFilterSnap = null;
     if (snap) this.expanded = new Set(snap.expanded);
-    this.expandAncestorsForViewing();
+    if (this.viewingRowId) this.expandAncestorsForRowId(this.viewingRowId);
     this.rebuild(false);
     const viewIdx = this.viewingRowId ? this.rows.findIndex((r) => r.id === this.viewingRowId) : -1;
     if (viewIdx >= 0) this.vlist.scrollToIndex(viewIdx);
     else if (snap) this.listEl.scrollTop = snap.scrollTop;
   }
 
-  /** 展开正在查看项的沿途分组与目录并滚入视口，避免切分支或清空筛选后在树里找不到高亮项。 */
-  revealViewing(): void {
-    if (!this.viewingRowId || this.filterQuery.trim()) return;
-    const changed = this.expandAncestorsForViewing();
-    if (changed) {
-      this.rebuild(true);
-      this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
-    }
-    const idx = this.rows.findIndex((r) => r.id === this.viewingRowId);
-    if (idx >= 0) this.vlist.scrollToIndex(idx);
-  }
-
-  private expandAncestorsForViewing(): boolean {
-    const id = this.viewingRowId;
-    if (!id) return false;
+  private expandAncestorsForRowId(id: string): boolean {
     let changed = false;
     const add = (k: string) => { if (!this.expanded.has(k)) { this.expanded.add(k); changed = true; } };
     if (id.startsWith("local:ref:") || id.startsWith("remote:ref:")) {
       const section = id.startsWith("remote:ref:") ? "remote" : "local";
       add(SECTION_IDS[section]);
-      const fullName = id.slice(section.length + 5);
-      const parts = fullName.split("/");
+      const parts = id.slice(section.length + 5).split("/");
       let acc = "";
       for (let i = 0; i < parts.length - 1; i++) {
         acc = acc ? `${acc}/${parts[i]}` : (parts[i] ?? "");
         add(`${section}:${acc}`);
       }
-    } else if (id.startsWith("wt:")) {
-      add(SECTION_IDS.worktrees);
-    } else if (id.startsWith("stash:")) {
-      add(SECTION_IDS.stashes);
-    }
+    } else if (id.startsWith("wt:")) add(SECTION_IDS.worktrees);
+    else if (id.startsWith("stash:")) add(SECTION_IDS.stashes);
     return changed;
   }
 
   private rebuild(preserveScroll: boolean): void {
     if (this.isSubdir) {
       this.rows = [{ kind: "notice", id: "subdir-note", label: "子目录项目不展示整仓分支与工作树", depth: 0 }];
+      this.allExpandableIds = [];
       this.countEl.hidden = true;
       this.vlist.setItems(this.rows, false);
       return;
@@ -268,15 +342,22 @@ export class GitRefTreeView {
       worktrees: this.worktrees,
       stashes: this.stashes,
       expanded: this.expanded,
+      ...(this.currentBranchLabel ? { currentBranchLabel: this.currentBranchLabel } : {}),
       viewingRowId: this.viewingRowId,
+      viewingIsCurrent: this.viewingIsCurrent,
+      selectedRowIds: this.selection.selectedIds,
+      busyBranches: this.busyBranches,
       filter: this.filterQuery,
       ...(this.refsError ? { refsError: this.refsError } : {}),
       ...(this.wtError ? { wtError: this.wtError } : {}),
       ...(this.stashError ? { stashError: this.stashError } : {}),
     });
+    this.allExpandableIds = flat.allExpandableIds;
     this.rows = flat.rows.length > 0
       ? flat.rows
       : [{ kind: "notice", id: "no-match", label: flat.filtering ? "没有匹配的分支或记录" : "暂无引用数据", depth: 0 }];
+    const validIds = new Set(this.selectableRowIds());
+    this.selection = pruneSelection(this.selection, validIds);
     if (flat.filtering) {
       this.countEl.textContent = formatCount(flat.matchedItems, { total: flat.totalItems });
       this.countEl.hidden = false;
@@ -286,8 +367,26 @@ export class GitRefTreeView {
     this.vlist.setItems(this.rows, preserveScroll);
   }
 
-  private activateRow(row: RefTreeRow): void {
+  private activateRow(row: RefTreeRow, ev?: MouseEvent): void {
+    if (row.kind === "head") {
+      this.selection = emptySelection();
+      this.callbacks.onSelectionChange();
+      if (this.canBrowseRefs) this.callbacks.onSelectHead();
+      return;
+    }
     if (row.kind === "branch") {
+      const hasMod = Boolean(ev?.metaKey || ev?.ctrlKey || ev?.shiftKey);
+      if (hasMod) {
+        this.selection = applySelectionClick(this.selection, this.selectableRowIds(), row.id, {
+          metaKey: Boolean(ev?.metaKey), ctrlKey: Boolean(ev?.ctrlKey), shiftKey: Boolean(ev?.shiftKey),
+        });
+        this.rebuild(true);
+        this.callbacks.onSelectionChange();
+        return;
+      }
+      this.selection = singleSelection(row.id);
+      this.rebuild(true);
+      this.callbacks.onSelectionChange();
       if (this.canBrowseRefs) this.callbacks.onSelectBranch(row.ref);
       return;
     }
@@ -299,11 +398,7 @@ export class GitRefTreeView {
       if (this.canBrowseRefs) this.callbacks.onSelectStash(row.stash);
       return;
     }
-    if (row.kind !== "section" && row.kind !== "folder") return;
-    if (this.filterQuery.trim()) return;
-    toggleRefNode(this.expanded, row);
-    this.rebuild(true);
-    this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+    this.toggleNodeByRow(row);
   }
 
   private focusRowAt(index: number): void {
@@ -312,11 +407,51 @@ export class GitRefTreeView {
     this.vlist.getMountedNode(index)?.focus();
   }
 
+  private openMenuForRow(row: RefTreeRow, x: number, y: number, returnFocusEl: HTMLElement | null): void {
+    if (row.kind === "notice") return;
+    const inMulti = row.kind === "branch" && this.selection.selectedIds.size > 1 && this.selection.selectedIds.has(row.id);
+    const selectedLocalBranches = inMulti
+      ? this.selectedLocalBranches()
+      : row.kind === "branch" && !row.ref.remote
+        ? [row.ref.name]
+        : [];
+    this.callbacks.onContextMenu({ row, x, y, inMultiSelection: inMulti, selectedLocalBranches, returnFocusEl });
+  }
+
+  private handleContextMenu(ev: MouseEvent): void {
+    const target = ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-vidx]") : null;
+    if (!target || !this.listEl.contains(target)) return;
+    const idx = Number(target.dataset.vidx);
+    const row = Number.isInteger(idx) ? this.rows[idx] : undefined;
+    if (!row || row.kind === "notice") return;
+    ev.preventDefault();
+    this.openMenuForRow(row, ev.clientX, ev.clientY, target);
+  }
+
   private handleKeyDown(ev: KeyboardEvent): void {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "a") {
+      ev.preventDefault();
+      this.selection = selectAllIds(this.selectableRowIds());
+      this.rebuild(true);
+      this.callbacks.onSelectionChange();
+      return;
+    }
+    if (ev.key === "Escape" && this.selection.selectedIds.size > 0) {
+      ev.preventDefault();
+      this.clearSelection();
+      return;
+    }
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>("[data-vidx]") : null;
     if (!active || !this.listEl.contains(active)) return;
     const idx = Number(active.dataset.vidx);
     if (!Number.isInteger(idx)) return;
+    const curRow = this.rows[idx];
+    if (curRow && (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10"))) {
+      ev.preventDefault();
+      const rect = active.getBoundingClientRect();
+      this.openMenuForRow(curRow, rect.left + 24, rect.bottom, active);
+      return;
+    }
     const navRows = this.rows.map((r) => ({
       depth: r.depth,
       expandable: r.kind === "section" || r.kind === "folder",
@@ -333,97 +468,9 @@ export class GitRefTreeView {
   }
 
   private renderRow(row: RefTreeRow): HTMLElement {
-    if (row.kind === "notice") {
-      const n = el("div", `ref-row is-notice${row.tone ? ` tone-${row.tone}` : ""}`);
-      n.style.paddingLeft = `${8 + row.depth * REF_INDENT_STEP}px`;
-      n.appendChild(el("span", "ref-label", row.label));
-      return n;
-    }
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.setAttribute("role", "treeitem");
-    btn.setAttribute("aria-level", String(row.depth + 1));
-
-    if (row.kind === "section") {
-      btn.className = `ref-row is-section${row.expanded ? " is-open" : ""}`;
-      btn.setAttribute("aria-expanded", String(row.expanded));
-      const chev = el("span", `tree-chev${row.expanded ? " is-open" : ""}`);
-      chev.appendChild(icon("chevron-right", "ic-xs"));
-      const secIcon = row.section === "local" ? "git-branch" : row.section === "remote" ? "cloud" : row.section === "worktrees" ? "layers" : "archive";
-      const countText = row.matchedCount !== undefined ? formatCount(row.matchedCount, { total: row.count }) : formatCount(row.count);
-      btn.append(chev, icon(secIcon, "ic-xs ref-ic"), el("span", "ref-sec-title", row.label), el("span", "ref-count mono", countText));
-      return btn;
-    }
-
-    if (row.kind === "folder") {
-      const folderCls = [
-        "ref-row is-folder",
-        row.hasCurrent && !row.expanded ? "has-current" : "",
-        row.hasViewing && !row.expanded ? "has-viewing" : "",
-      ].filter(Boolean).join(" ");
-      btn.className = folderCls;
-      btn.setAttribute("aria-expanded", String(row.expanded));
-      btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-      btn.title = `${row.fullPath}（共 ${row.leafCount} 个分支）`;
-      const chev = el("span", `tree-chev${row.expanded ? " is-open" : ""}`);
-      chev.appendChild(icon("chevron-right", "ic-xs"));
-      btn.append(chev, icon(row.expanded ? "folder-open" : "folder", "ic-xs ref-ic is-dir"), el("span", "ref-label mono", row.label));
-      if (!row.expanded) btn.appendChild(el("span", "ref-count mono", formatCount(row.leafCount)));
-      return btn;
-    }
-
-    if (row.kind === "branch") {
-      const cls = [
-        "ref-row is-branch",
-        row.ref.current ? "is-current" : "",
-        row.viewing ? "is-viewing" : "",
-      ].filter(Boolean).join(" ");
-      btn.className = cls;
-      if (row.viewing) btn.setAttribute("aria-current", "true");
-      btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-      const baseTitle = `${row.fullName} (${shortOid(row.ref.oid)})${row.ref.upstream ? ` → ${row.ref.upstream}` : ""}`;
-      btn.title = this.canBrowseRefs ? `${baseTitle} · 点击只读查看提交历史` : baseTitle;
-      btn.append(
-        el("span", `ref-dot${row.ref.current ? " is-checked-out" : ""}`),
-        el("span", "ref-label mono", row.label),
-      );
-      if (row.ref.current) btn.appendChild(el("span", "ref-tag tone-ok", "当前"));
-      if (row.ref.gone) btn.appendChild(el("span", "ref-tag tone-danger", "已删"));
-      else if (row.abLabel) btn.appendChild(el("span", "ref-ab mono", row.abLabel));
-      return btn;
-    }
-
-    if (row.kind === "worktree") {
-      const cls = [
-        "ref-row is-worktree",
-        row.worktree.current ? "is-current" : "",
-        row.viewing ? "is-viewing" : "",
-      ].filter(Boolean).join(" ");
-      btn.className = cls;
-      if (row.viewing) btn.setAttribute("aria-current", "true");
-      btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-      btn.title = this.canBrowseRefs ? `${row.label} · ${row.subLabel} · 点击查看工作树历史` : `${row.label} · ${row.subLabel}`;
-      btn.append(
-        el("span", `ref-dot${row.worktree.current ? " is-checked-out" : ""}`),
-        el("span", "ref-label mono", row.label),
-        el("span", "ref-sub-inline mono", row.subLabel),
-      );
-      if (row.worktree.current) btn.appendChild(el("span", "ref-tag tone-ok", "当前"));
-      else if (row.flags.length) btn.appendChild(el("span", "ref-tag tone-warn", row.flags[0]!));
-      return btn;
-    }
-
-    // Stash 行
-    btn.className = `ref-row is-stash${row.viewing ? " is-viewing" : ""}`;
-    if (row.viewing) btn.setAttribute("aria-current", "true");
-    btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-    btn.title = this.canBrowseRefs ? `${row.label} · ${row.subLabel} · 点击查看暂存改动文件` : `${row.label} · ${row.subLabel}`;
-    btn.append(
-      el("span", "ref-stash-id mono", row.label),
-      el("span", "ref-label", row.subLabel),
-      el("span", "ref-sub-inline", formatRelativeTime(row.stash.time)),
-    );
-    return btn;
+    return renderRefTreeRow(row, {
+      canBrowseRefs: this.canBrowseRefs,
+      multiMode: this.selection.selectedIds.size > 1,
+    });
   }
 }

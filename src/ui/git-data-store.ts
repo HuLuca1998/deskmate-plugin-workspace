@@ -4,31 +4,24 @@
  * - 负责只读切分支（不闪白、单调 token 防竞态）、分页加载与提交变更文件 LRU 缓存；
  * - 宿主不到 1.10 时跳过 1.10 接口并诚实返回 unsupported 状态。
  */
-import { supportsGit110 } from "../core/api-version.ts";
+import { supportsGit110, supportsGitWrite } from "../core/api-version.ts";
 import {
-  compareBranchCommits,
-  formatBranchCompareLabel,
-  isSameHistoryTarget,
-  isValidCommitOid,
-  resolveViewingTarget,
-  type HistoryTarget,
-  type SavedHistoryTarget,
+  compareBranchCommits, formatBranchCompareLabel, isSameHistoryTarget, isValidCommitOid,
+  resolveViewingTarget, type HistoryTarget, type SavedHistoryTarget,
 } from "../core/branch-history.ts";
 import { formatApiError, shortOid } from "../core/format.ts";
+import {
+  formatBatchUpdateSummary, formatGitWriteError, formatPushResult, formatUpdateResult,
+  type GitActionFeedback,
+} from "../core/git-actions.ts";
 import { classifyGitStatus, summarizeBranch, type BranchSummary, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { hasMoreCommitPages } from "../core/git-view.ts";
 import { findCommitByOid } from "../core/open-follow.ts";
 import type {
-  PluginContext,
-  WorkspaceCommit,
-  WorkspaceNumstat,
-  WorkspaceRef,
-  WorkspaceRepo,
-  WorkspaceStash,
-  WorkspaceStatus,
-  WorkspaceWorktree,
+  PluginContext, WorkspaceCommit, WorkspaceNumstat, WorkspaceRef,
+  WorkspaceRepo, WorkspaceStash, WorkspaceStatus, WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
-import type { HistoryBranchBanner } from "./git-changes-history.ts";
+import type { CommitBranchChip } from "./git-commit-list.ts";
 import type { CommitFilesState } from "./git-commit-files.ts";
 import type { IconName } from "./icons.ts";
 
@@ -43,6 +36,7 @@ const wrap = <T>(p: Promise<T>) =>
 export class GitDataStore {
   readonly canUseBranchHistory: boolean;
   readonly canUseCommitFiles: boolean;
+  readonly canWriteBase: boolean;
 
   repoInfo: WorkspaceRepo | null = null;
   classified: ClassifiedGitStatus = classifyGitStatus(null);
@@ -61,6 +55,8 @@ export class GitDataStore {
   refsError?: string;
   wtError?: string;
   stashError?: string;
+  readonly busyBranches = new Set<string>();
+  writeInFlight = false;
 
   detailFilesOid: string | null = null;
   detailFilesState: CommitFilesState = { status: "unsupported" };
@@ -78,6 +74,75 @@ export class GitDataStore {
     this.getProject = getProject;
     this.canUseBranchHistory = supportsGit110(ctx);
     this.canUseCommitFiles = this.canUseBranchHistory && typeof ctx.git.commitFiles === "function";
+    this.canWriteBase =
+      supportsGitWrite(ctx) &&
+      typeof ctx.git.update === "function" &&
+      typeof ctx.git.push === "function";
+  }
+
+  get canWrite(): boolean {
+    return this.canWriteBase && !this.repoInfo?.subdir;
+  }
+
+  /** 依次更新一个或多个本地分支（仅快进）；完成后依赖宿主失效通知自动刷新，不重复自拉。 */
+  async runUpdateBranches(
+    branches: readonly string[],
+    hooks: { onProgress: (text: string) => void; onBusyChange: () => void },
+  ): Promise<GitActionFeedback> {
+    const projectId = this.getProject();
+    if (!projectId || !this.canWrite || branches.length === 0) {
+      return { tone: "warn", text: "当前不可执行更新操作" };
+    }
+    this.writeInFlight = true;
+    const results: GitActionFeedback[] = [];
+    try {
+      for (let i = 0; i < branches.length; i++) {
+        const branch = branches[i]!;
+        this.busyBranches.add(branch);
+        hooks.onBusyChange();
+        hooks.onProgress(
+          branches.length > 1 ? `正在更新 ${branch}（${i + 1}/${branches.length}）…` : `正在更新 ${branch}…`,
+        );
+        try {
+          const res = await this.ctx.git.update!(projectId, { branch });
+          results.push(formatUpdateResult(branch, res));
+        } catch (err) {
+          results.push(formatGitWriteError(branch, err));
+        } finally {
+          this.busyBranches.delete(branch);
+          hooks.onBusyChange();
+        }
+      }
+      return formatBatchUpdateSummary(results);
+    } finally {
+      this.writeInFlight = false;
+      hooks.onBusyChange();
+    }
+  }
+
+  /** 请宿主打开推送确认框；强制推送由主人在宿主确认框内选择，等待主人答复后给出结果。 */
+  async runPushBranch(
+    branch: string,
+    hooks: { onProgress: (text: string) => void; onBusyChange: () => void },
+  ): Promise<GitActionFeedback> {
+    const projectId = this.getProject();
+    if (!projectId || !this.canWrite || !branch) {
+      return { tone: "warn", text: "当前不可执行推送操作" };
+    }
+    this.writeInFlight = true;
+    this.busyBranches.add(branch);
+    hooks.onBusyChange();
+    hooks.onProgress(`等待确认推送 ${branch}…`);
+    try {
+      const res = await this.ctx.git.push!(projectId, { branch });
+      return formatPushResult(branch, res);
+    } catch (err) {
+      return formatGitWriteError(branch, err);
+    } finally {
+      this.busyBranches.delete(branch);
+      this.writeInFlight = false;
+      hooks.onBusyChange();
+    }
   }
 
   resetForReload(): void {
@@ -320,7 +385,7 @@ export class GitDataStore {
     }
   }
 
-  buildHistoryBanner(): HistoryBranchBanner {
+  buildHistoryBanner(): CommitBranchChip {
     if (!this.viewingTarget) {
       return {
         icon: "git-branch",
