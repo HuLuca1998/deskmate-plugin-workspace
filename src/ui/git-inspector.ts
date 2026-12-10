@@ -1,54 +1,65 @@
 /**
- * Git 视图右栏详情检查器（宽屏三栏常驻；中/窄屏点提交或 Stash 时滑入展示）：
- * - 选中提交 / Stash 时：上方（极矮宽屏时左侧）展示元信息，下方（右侧）用虚拟列表展示真实变更文件；
- * - 1200×160 极矮三栏下自动切换为左右双栏，确保元信息与变更文件均清晰可读不挤压；
- * - 未选提交且在「改动」页时：展示当前分支、上游同步状态（↓N ↑M）与改动分组摘要。
+ * GoLand 风格右栏详情检查器（右上文件目录树 + 可拖上下分隔缝 + 右下提交说明）：
+ * - 右上：单选提交/Stash 显示目录树，多选提交显示所选提交说明列表，选中「未提交的改动」显示工作区改动列表；
+ * - 右下：等宽提交说明 + 提交号、作者、时间、父提交；带折叠/展开按钮，200–260px 矮高度可自由拖动或折叠；
+ * - 窄屏/中屏下作为抽屉覆盖层滑入展示。
  */
 import { classifyCommitKind, type CommitKind } from "../core/branch-history.ts";
 import { formatCount, formatRelativeTime, shortOid } from "../core/format.ts";
+import {
+  clampNumber, DETAIL_SPLIT_MAX, DETAIL_SPLIT_MIN, formatCommitTimestamp,
+} from "../core/git-layout.ts";
 import type { BranchSummary, ClassifiedGitStatus } from "../core/git-status.ts";
-import { describeUpstream } from "../core/git-view.ts";
+import { describeUpstream, type SelectedDiffTarget } from "../core/git-view.ts";
 import type {
-  WorkspaceCommit,
-  WorkspaceNumstat,
-  WorkspaceRepo,
-  WorkspaceStash,
-  WorkspaceWorktree,
+  WorkspaceCommit, WorkspaceNumstat, WorkspaceRepo, WorkspaceStash, WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
+import { ChangesListView } from "./git-changes-history.ts";
 import { CommitFilesView, type CommitFilesState } from "./git-commit-files.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 
 export interface GitInspectorCallbacks {
   onCloseOverlay: () => void;
-  onRefresh: () => void;
   onJumpCommit: (oid: string) => void;
   onOpenCommitFile: (oid: string, file: WorkspaceNumstat) => void;
   onRetryCommitFiles: (oid: string) => void;
+  onSelectChangeDiff: (target: SelectedDiffTarget) => void;
+  onChangesScroll: (top: number) => void;
+  onSplitChange: (ratio: number) => void;
+  onToggleDetailCollapsed: (collapsed: boolean) => void;
 }
 
 export class GitInspectorView {
   readonly rootEl = el("section", "git-col git-col-inspector");
-  private readonly backBtn: HTMLButtonElement;
-  private readonly headInfoEl = el("div", "inspector-head-info");
-  private readonly refreshBtn: HTMLButtonElement;
-  private readonly bodyEl = el("div", "inspector-body");
+  private readonly overlayBar = el("div", "col-head inspector-overlay-bar");
+  private readonly overlayTitle = el("span", "inspector-title mono");
+  private readonly splitContainer = el("div", "inspector-split");
+  private readonly topPane = el("div", "inspector-top");
+  private readonly vSplitter = el("div", "v-splitter");
+  private readonly bottomPane = el("div", "inspector-bottom");
+  private readonly detailBar = el("div", "detail-bar");
+  private readonly detailBarInfo = el("div", "detail-bar-info");
+  private readonly collapseBtn: HTMLButtonElement;
+  private readonly detailBody = el("div", "detail-body");
+
   private readonly filesView: CommitFilesView;
+  private readonly changesView: ChangesListView;
   private readonly callbacks: GitInspectorCallbacks;
 
-  private renderedKey: string | null = null;
+  private splitRatio = 0.58;
+  private detailCollapsed = false;
+  private renderedDetailKey: string | null = null;
   private activeDetailOid: string | null = null;
   private activeDetailKind: CommitKind | "stash" = "normal";
 
   constructor(callbacks: GitInspectorCallbacks) {
     this.callbacks = callbacks;
-    this.rootEl.setAttribute("aria-label", "提交详情与分支摘要");
+    this.rootEl.setAttribute("aria-label", "变更文件树与提交说明");
 
-    const head = el("div", "col-head inspector-head");
-    this.backBtn = iconButton("arrow-left", "返回列表", () => callbacks.onCloseOverlay(), "inspector-back-btn");
-    this.backBtn.hidden = true;
-    this.refreshBtn = iconButton("refresh", "刷新 Git 状态、分支与提交历史", () => callbacks.onRefresh());
-    head.append(this.backBtn, this.headInfoEl, this.refreshBtn);
+    const backBtn = iconButton("arrow-left", "返回提交列表", () => callbacks.onCloseOverlay(), "inspector-back-btn");
+    this.overlayBar.append(backBtn, this.overlayTitle);
+    this.overlayBar.hidden = true;
 
     this.filesView = new CommitFilesView({
       onOpenFile: (file) => {
@@ -61,28 +72,60 @@ export class GitInspectorView {
       },
     });
 
-    this.rootEl.append(head, this.bodyEl);
+    this.changesView = new ChangesListView(
+      (target) => callbacks.onSelectChangeDiff(target),
+      (top) => callbacks.onChangesScroll(top),
+    );
+    this.changesView.rootEl.hidden = true;
+    this.topPane.append(this.filesView.rootEl, this.changesView.rootEl);
+
+    this.vSplitter.setAttribute("role", "separator");
+    this.vSplitter.setAttribute("aria-orientation", "horizontal");
+    this.vSplitter.title = "拖动调整文件树与提交说明高度比例";
+    this.bindVerticalDrag();
+
+    this.collapseBtn = iconButton("chevron-down", "收起或展开提交说明", () => {
+      this.detailCollapsed = !this.detailCollapsed;
+      this.applySplit();
+      this.callbacks.onToggleDetailCollapsed(this.detailCollapsed);
+    }, "detail-toggle-btn");
+    this.detailBar.append(this.detailBarInfo, this.collapseBtn);
+    this.bottomPane.append(this.detailBar, this.detailBody);
+
+    this.splitContainer.append(this.topPane, this.vSplitter, this.bottomPane);
+    this.rootEl.append(this.overlayBar, this.splitContainer);
+    this.applySplit();
   }
 
-  getMetrics(): { totalFiles: number; mountedFiles: number } {
-    return this.filesView.getMetrics();
+  get changesScrollTop(): number { return this.changesView.scrollTop; }
+  setChangesScrollTop(top: number): void { this.changesView.setScrollTop(top); }
+  setSelectedChangeDiff(target: SelectedDiffTarget | null): void { this.changesView.setSelected(target); }
+  getMetrics(): { totalFiles: number; mountedFiles: number } { return this.filesView.getMetrics(); }
+  expandAllFiles(): void { this.filesView.expandAllDirs(); }
+  collapseAllFiles(): void { this.filesView.collapseAllDirs(); }
+
+  setLayout(splitRatio: number, detailCollapsed: boolean): void {
+    this.splitRatio = clampNumber(splitRatio, DETAIL_SPLIT_MIN, DETAIL_SPLIT_MAX);
+    this.detailCollapsed = detailCollapsed;
+    this.applySplit();
   }
 
   setOverlayMode(isOverlay: boolean, open: boolean): void {
     this.rootEl.classList.toggle("is-overlay", isOverlay);
     this.rootEl.classList.toggle("is-open", isOverlay && open);
     this.rootEl.inert = isOverlay && !open;
-    this.backBtn.hidden = !isOverlay;
+    this.overlayBar.hidden = !isOverlay;
   }
 
   dispose(): void {
     this.filesView.dispose();
+    this.changesView.dispose();
   }
 
-  /** 仅原地刷新当前提交/Stash 的变更文件区，不重绘元信息以免丢失选区或重播动画。 */
   updateFiles(oid: string, state: CommitFilesState, activePath?: string | null): void {
     if (this.activeDetailOid !== oid) return;
     this.filesView.render({
+      ownerKey: oid,
       state,
       commitKind: this.activeDetailKind,
       ...(activePath !== undefined ? { activePath } : {}),
@@ -90,11 +133,25 @@ export class GitInspectorView {
     });
   }
 
-  renderSummary(branch: BranchSummary, repo: WorkspaceRepo | null, classified: ClassifiedGitStatus): void {
-    this.renderedKey = null;
+  renderUncommitted(
+    branch: BranchSummary,
+    repo: WorkspaceRepo | null,
+    classified: ClassifiedGitStatus,
+    selectedDiff: SelectedDiffTarget | null,
+    preserveScroll = true,
+  ): void {
+    this.renderedDetailKey = null;
     this.activeDetailOid = null;
-    this.bodyEl.classList.remove("is-detail-mode");
-    this.renderBranchHeader(branch, repo);
+    this.overlayTitle.textContent = `未提交的改动 (${formatCount(classified.totalChanges)})`;
+    this.filesView.rootEl.hidden = true;
+    this.changesView.rootEl.hidden = false;
+    this.changesView.update(classified, selectedDiff, preserveScroll);
+
+    this.detailBarInfo.replaceChildren(
+      icon("git-branch", "ic-xs"),
+      el("span", "detail-bar-title mono", branch.label),
+      ...(repo?.subdir ? [el("span", "subdir-pill", "子目录")] : []),
+    );
 
     const wrap = el("div", "summary-wrap");
     const up = describeUpstream(branch);
@@ -104,33 +161,36 @@ export class GitInspectorView {
     upName.append(icon("cloud", "ic-xs"), el("span", "", branch.upstream ?? "无上游分支"));
     upHead.appendChild(upName);
     if (branch.upstream && (branch.behind > 0 || branch.ahead > 0)) {
-      upHead.appendChild(el("span", `ab-pill mono${up.diverged ? " is-diverged" : ""}`, `↓${branch.behind} ↑${branch.ahead}`));
+      upHead.appendChild(el("span", `ab-pill mono${up.diverged ? " is-diverged" : ""}`, `↙${branch.behind} ↗${branch.ahead}`));
     }
     upCard.append(upHead, el("div", `upstream-card-hint${up.diverged ? " tone-warn" : ""}`, up.hint));
     wrap.appendChild(upCard);
+    this.detailBody.replaceChildren(wrap);
+  }
 
-    const stats = el("div", "summary-stats");
-    const buckets: [string, number, string][] = [
-      ["冲突", classified.unmerged.length, "danger"],
-      ["已暂存", classified.staged.length, "ok"],
-      ["未暂存", classified.unstaged.length, "warn"],
-      ["未跟踪", classified.untracked.length, "neutral"],
-    ];
-    for (const [label, count, tone] of buckets) {
-      if (label === "冲突" && count === 0) continue;
-      const chip = el("div", `summary-chip tone-${tone}`);
-      chip.append(el("span", "summary-chip-label", label), el("span", "summary-chip-val mono", formatCount(count)));
-      stats.appendChild(chip);
-    }
-    wrap.appendChild(stats);
+  renderMultiCommits(commits: readonly WorkspaceCommit[]): void {
+    this.renderedDetailKey = null;
+    this.activeDetailOid = null;
+    this.overlayTitle.textContent = `已选中 ${formatCount(commits.length)} 个提交`;
+    this.changesView.rootEl.hidden = true;
+    this.filesView.rootEl.hidden = false;
+    this.filesView.renderMultiCommits(commits);
 
-    const tip = el("p", "summary-tip");
-    tip.textContent = classified.totalChanges > 0
-      ? "点击中栏改动文件，直接在右侧「预览」视图查看行内 Diff。"
-      : "点左侧分支或切换到「历史」选中提交，可在此查看变更文件。";
-    wrap.appendChild(tip);
-
-    this.bodyEl.replaceChildren(wrap);
+    this.detailBarInfo.replaceChildren(
+      icon("git-commit", "ic-xs"),
+      el("span", "detail-bar-title", `多选摘要 · ${formatCount(commits.length)} 个提交`),
+    );
+    const authors = [...new Set(commits.map((c) => c.author))];
+    const newest = commits[0];
+    const oldest = commits[commits.length - 1];
+    const info = el("div", "multi-detail-summary");
+    info.append(
+      el("p", "commit-files-desc", `作者：${authors.slice(0, 4).join("、")}${authors.length > 4 ? ` 等 ${authors.length} 人` : ""}`),
+      ...(newest && oldest
+        ? [el("p", "commit-files-desc mono", `${formatCommitTimestamp(oldest.time)} ~ ${formatCommitTimestamp(newest.time)}`)]
+        : []),
+    );
+    this.detailBody.replaceChildren(info);
   }
 
   renderCommit(
@@ -143,26 +203,25 @@ export class GitInspectorView {
     const key = `commit:${commit.oid}`;
     this.activeDetailOid = commit.oid;
     this.activeDetailKind = kind;
-    this.bodyEl.classList.add("is-detail-mode");
+    this.overlayTitle.textContent = `${shortOid(commit.oid)} · ${commit.author}`;
+    this.changesView.rootEl.hidden = true;
+    this.filesView.rootEl.hidden = false;
 
-    if (this.renderedKey !== key) {
-      this.renderedKey = key;
-      const headNodes: (HTMLElement | SVGSVGElement)[] = [
+    if (this.renderedDetailKey !== key) {
+      this.renderedDetailKey = key;
+      const barNodes: (HTMLElement | SVGSVGElement)[] = [
         icon(kind === "merge" ? "git-merge" : "git-commit", "ic-xs"),
-        el("span", "inspector-title mono", shortOid(commit.oid)),
-        el("span", "inspector-sub", formatRelativeTime(commit.time)),
+        el("span", "detail-bar-title mono", shortOid(commit.oid)),
+        el("span", "detail-bar-sub", formatRelativeTime(commit.time)),
       ];
-      if (kind === "merge") headNodes.push(el("span", "detail-kind-pill tone-warn", "合并"));
-      else if (kind === "initial") headNodes.push(el("span", "detail-kind-pill is-accent", "初始"));
-      if (repo?.subdir) headNodes.push(el("span", "subdir-pill", "子目录"));
-      this.headInfoEl.replaceChildren(...headNodes);
-      this.headInfoEl.title = `${commit.oid} · ${commit.author} <${commit.email}>`;
+      if (kind === "merge") barNodes.push(el("span", "detail-kind-pill tone-warn", "合并"));
+      else if (kind === "initial") barNodes.push(el("span", "detail-kind-pill is-accent", "初始"));
+      if (repo?.subdir) barNodes.push(el("span", "subdir-pill", "子目录"));
+      this.detailBarInfo.replaceChildren(...barNodes);
 
-      const card = el("div", "commit-detail is-swap");
-      const metaPane = el("div", "commit-meta-pane");
-      const subjectEl = el("h3", "commit-detail-subject", commit.subject || "(无提交说明)");
-      subjectEl.title = commit.subject || "(无提交说明)";
-      metaPane.appendChild(subjectEl);
+      const box = el("div", "commit-msg-box is-swap");
+      const subj = el("pre", "commit-msg-subject mono", commit.subject || "(无提交说明)");
+      box.appendChild(subj);
 
       const meta = el("dl", "commit-detail-grid");
       const addRow = (k: string, node: HTMLElement | string, cls = "") => {
@@ -174,8 +233,7 @@ export class GitInspectorView {
       };
       addRow("哈希", commit.oid, "mono is-oid");
       addRow("作者", commit.email ? `${commit.author} <${commit.email}>` : commit.author);
-      addRow("时间", new Date(commit.time * 1000).toLocaleString());
-
+      addRow("时间", `${formatCommitTimestamp(commit.time)}（${formatRelativeTime(commit.time)}）`);
       const parentsWrap = el("span", "commit-parents");
       if (commit.parents.length === 0) {
         parentsWrap.textContent = "初始提交（无父提交）";
@@ -191,102 +249,108 @@ export class GitInspectorView {
         }
       }
       addRow("父提交", parentsWrap);
-      metaPane.appendChild(meta);
-
-      card.append(metaPane, this.filesView.rootEl);
-      this.bodyEl.replaceChildren(card);
+      box.appendChild(meta);
+      this.detailBody.replaceChildren(box);
     }
 
-    this.filesView.render({ state: filesState, commitKind: kind, activePath: activeFilePath, preserveScroll: false });
+    this.filesView.render({
+      ownerKey: commit.oid,
+      state: filesState,
+      commitKind: kind,
+      activePath: activeFilePath,
+      preserveScroll: false,
+    });
   }
 
-  renderStash(
-    stash: WorkspaceStash,
-    filesState: CommitFilesState,
-    activeFilePath: string | null = null,
-  ): void {
+  renderStash(stash: WorkspaceStash, filesState: CommitFilesState, activeFilePath: string | null = null): void {
     const key = `stash:${stash.ref}:${stash.oid}`;
     this.activeDetailOid = stash.oid;
     this.activeDetailKind = "stash";
-    this.bodyEl.classList.add("is-detail-mode");
+    this.overlayTitle.textContent = stash.ref;
+    this.changesView.rootEl.hidden = true;
+    this.filesView.rootEl.hidden = false;
 
-    if (this.renderedKey !== key) {
-      this.renderedKey = key;
-      this.headInfoEl.replaceChildren(
+    if (this.renderedDetailKey !== key) {
+      this.renderedDetailKey = key;
+      this.detailBarInfo.replaceChildren(
         icon("archive", "ic-xs"),
-        el("span", "inspector-title mono", stash.ref),
-        el("span", "inspector-sub", formatRelativeTime(stash.time)),
+        el("span", "detail-bar-title mono", stash.ref),
+        el("span", "detail-bar-sub", formatRelativeTime(stash.time)),
       );
-      this.headInfoEl.title = `${stash.ref} (${stash.oid})`;
-
-      const card = el("div", "commit-detail is-swap");
-      const metaPane = el("div", "commit-meta-pane");
-      const subjectEl = el("h3", "commit-detail-subject", stash.subject || stash.ref);
-      subjectEl.title = stash.subject || stash.ref;
-      metaPane.appendChild(subjectEl);
-
+      const box = el("div", "commit-msg-box is-swap");
+      box.appendChild(el("pre", "commit-msg-subject mono", stash.subject || stash.ref));
       const meta = el("dl", "commit-detail-grid");
       meta.append(
         el("dt", "", "引用"), el("dd", "mono", stash.ref),
         el("dt", "", "哈希"), el("dd", "mono is-oid", stash.oid),
-        el("dt", "", "时间"), el("dd", "", new Date(stash.time * 1000).toLocaleString()),
+        el("dt", "", "时间"), el("dd", "", formatCommitTimestamp(stash.time)),
       );
-      metaPane.appendChild(meta);
-      card.append(metaPane, this.filesView.rootEl);
-      this.bodyEl.replaceChildren(card);
+      box.appendChild(meta);
+      this.detailBody.replaceChildren(box);
     }
 
-    this.filesView.render({ state: filesState, commitKind: "stash", activePath: activeFilePath, preserveScroll: false });
+    this.filesView.render({
+      ownerKey: stash.oid,
+      state: filesState,
+      commitKind: "stash",
+      activePath: activeFilePath,
+      preserveScroll: false,
+    });
   }
 
-  renderWorktreeUnavailable(wt: WorkspaceWorktree, branch: BranchSummary, repo: WorkspaceRepo | null): void {
-    this.renderedKey = null;
+  renderNotice(title: string, desc: string, meta?: string): void {
+    this.renderedDetailKey = null;
     this.activeDetailOid = null;
-    this.bodyEl.classList.remove("is-detail-mode");
-    this.renderBranchHeader(branch, repo);
-    this.bodyEl.replaceChildren(buildStateView({
-      iconName: "layers",
-      tone: "warn",
-      title: `工作树 ${wt.name} 暂无可查看的历史`,
-      desc: wt.bare
-        ? "这是一个裸仓库工作树，没有关联检出分支或 HEAD 提交。"
-        : "该工作树没有关联分支或有效提交号，无法读取提交历史。",
+    this.changesView.rootEl.hidden = true;
+    this.filesView.rootEl.hidden = false;
+    this.detailBarInfo.replaceChildren(el("span", "detail-bar-title", title));
+    this.detailBody.replaceChildren(buildStateView({
+      iconName: "git-commit", tone: "warn", title, desc, ...(meta ? { meta } : {}),
     }));
   }
 
-  renderCommitMissing(oid: string, isSubdir: boolean, branch: BranchSummary, repo: WorkspaceRepo | null): void {
-    this.renderedKey = null;
-    this.activeDetailOid = null;
-    this.bodyEl.classList.remove("is-detail-mode");
-    this.renderBranchHeader(branch, repo);
-    this.bodyEl.replaceChildren(buildStateView({
-      iconName: "git-commit",
-      tone: "warn",
-      title: isSubdir ? "子目录项目无法查看整仓提交" : "未在当前历史中找到该提交",
-      desc: isSubdir
-        ? "项目位于 Git 仓库子目录中，按边界不读取整仓提交历史。"
-        : "该提交可能位于其他分支、更早的历史中或已被清理。",
-      meta: oid,
-    }));
+  renderWorktreeUnavailable(wt: WorkspaceWorktree): void {
+    this.renderNotice(
+      `工作树 ${wt.name} 暂无可查看的历史`,
+      wt.bare ? "这是一个裸仓库工作树，没有关联检出分支或 HEAD 提交。" : "该工作树没有关联分支或有效提交号。",
+    );
   }
 
-  private renderBranchHeader(branch: BranchSummary, repo: WorkspaceRepo | null): void {
-    this.headInfoEl.replaceChildren();
-    this.headInfoEl.title = branch.oid ? `HEAD ${branch.oid}` : "当前分支";
-    const pill = el("span", "branch-pill mono");
-    pill.title = branch.oid ? `HEAD ${branch.oid}` : "当前分支";
-    pill.append(icon("git-branch", "ic-xs"), el("span", "", branch.label));
-    this.headInfoEl.appendChild(pill);
+  private applySplit(): void {
+    this.bottomPane.classList.toggle("is-collapsed", this.detailCollapsed);
+    this.vSplitter.hidden = this.detailCollapsed;
+    if (this.detailCollapsed) {
+      this.topPane.style.flex = "1 1 auto";
+      this.bottomPane.style.flex = "0 0 24px";
+    } else {
+      const topPct = Math.round(this.splitRatio * 100);
+      this.topPane.style.flex = `1 1 ${topPct}%`;
+      this.bottomPane.style.flex = `1 1 ${100 - topPct}%`;
+    }
+    this.collapseBtn.replaceChildren(icon(this.detailCollapsed ? "chevron-up" : "chevron-down", "ic-xs"));
+    this.collapseBtn.title = this.detailCollapsed ? "展开提交说明" : "收起提交说明";
+  }
 
-    if (branch.upstream && (branch.behind > 0 || branch.ahead > 0)) {
-      const ab = el("span", "ab-pill mono is-diverged", `↓${branch.behind} ↑${branch.ahead}`);
-      ab.title = `上游 ${branch.upstream}：落后 ${branch.behind}，领先 ${branch.ahead}`;
-      this.headInfoEl.appendChild(ab);
-    }
-    if (repo?.subdir) {
-      const sub = el("span", "subdir-pill", "子目录");
-      sub.title = "当前项目位于 Git 仓库子目录中，仅展示此目录的状态与 Diff";
-      this.headInfoEl.appendChild(sub);
-    }
+  private bindVerticalDrag(): void {
+    this.vSplitter.addEventListener("pointerdown", (ev) => {
+      if (this.detailCollapsed) return;
+      ev.preventDefault();
+      this.vSplitter.setPointerCapture(ev.pointerId);
+      this.vSplitter.classList.add("is-dragging");
+      const rect = this.splitContainer.getBoundingClientRect();
+      const onMove = (e: PointerEvent) => {
+        if (rect.height <= 0) return;
+        this.splitRatio = clampNumber((e.clientY - rect.top) / rect.height, DETAIL_SPLIT_MIN, DETAIL_SPLIT_MAX);
+        this.applySplit();
+      };
+      const onUp = () => {
+        this.vSplitter.classList.remove("is-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        this.callbacks.onSplitChange(this.splitRatio);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
   }
 }
