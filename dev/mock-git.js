@@ -47,6 +47,49 @@ function make200Files(prefix) {
   return out;
 }
 
+const SAMPLE_MULTILINE_BODY = [
+  "背景：",
+  "- 此前单靠进程启动瞬间的 exec 探针，在机器负载高时容易错过窗口导致偶发失败。",
+  "- 改为写入就绪标记并等待显式握手后继续验证，避免时间竞争。",
+  "",
+  "主要改动：",
+  "  1. 把假更新程序改为原子写状态文件 + 超时保护；",
+  "  2. 清理冗余轮询等待，单测耗时从 4.2s 降到 0.9s；",
+  "  3. 补齐 macOS / Linux 双平台路径校验。",
+  "",
+  "Verified-by: headless-ci (node --test)",
+].join("\n");
+
+const SAMPLE_TRUNCATED_BODY = [
+  "按照 adr-025 落地第一批只读外延与写操作服务接口：",
+  "- git.update 仅执行快进合并，遇分叉或别的工作树签出原样返回不改动工作区；",
+  "- git.push 永远由宿主弹窗确认，强推强制附带远端最新 OID 作 lease 凭据；",
+  "- 联网前校验本地仓库危险配置项（42206），避免恶意外链命令执行。",
+  "",
+  "（以下为较长设计摘录，用于验证正文超过 64 KiB 截断提示与滚动展示…）",
+].join("\n");
+
+function build60BranchNames(currentHeadName) {
+  const headList = [
+    "HEAD",
+    currentHeadName,
+    "main",
+    "design/assets",
+    "origin/main",
+    "claude/blissful-meninsky-72373b",
+    "claude/plugin-system-architecture-653b9a",
+    "gemini/chat-open-ui",
+    "gemini/client-polish",
+    "gemini/env-ui",
+  ];
+  const seen = new Set(headList);
+  const out = [...headList];
+  for (let i = 1; out.length < 50; i++) {
+    const name = i % 3 === 0 ? `origin/release/2026-q${(i % 4) + 1}/rc-${i}` : `feat/sprint-${String(i).padStart(2, "0")}/item-${i}`;
+    if (!seen.has(name)) { seen.add(name); out.push(name); }
+  }
+  return out;
+}
 const SAMPLE_SMALL_FILES = [
   { path: "server/src/plugins/sdk-types.ts", added: 28, deleted: 6 },
   { path: "server/src/workspace/git-commit-files.ts", origPath: "server/src/workspace/git-show.ts", added: 94, deleted: 18 },
@@ -298,11 +341,38 @@ export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
     return { status: mode === "forced" ? "forced" : "pushed" };
   }
 
+  function resolveCommitDetail(commit) {
+    if (!COMMIT_RE.test(commit)) throw apiErr(40001, "err.request.badJson", { field: "commit" });
+    let found = baseLog.find((c) => c.oid.startsWith(commit));
+    if (!found) {
+      for (const list of branchLogs.values()) {
+        found = list.find((c) => c.oid.startsWith(commit));
+        if (found) break;
+      }
+    }
+    const base = found || {
+      oid: commit.padEnd(40, "0"),
+      parents: [],
+      author: "luca",
+      email: "luca@deskmate.dev",
+      time: nowSec,
+      subject: "提交详情示例",
+    };
+    if (baseLog[0] && base.oid === baseLog[0].oid) {
+      return { ...base, body: SAMPLE_MULTILINE_BODY, truncated: false, branches: build60BranchNames(currentHeadName), branchesTotal: 60 };
+    }
+    if (baseLog[1] && base.oid === baseLog[1].oid) {
+      return { ...base, body: SAMPLE_TRUNCATED_BODY, truncated: true, branches: ["HEAD", currentHeadName, "main"], branchesTotal: 3 };
+    }
+    return { ...base, body: "", truncated: false, branches: ["HEAD", currentHeadName, "main", "origin/main"], branchesTotal: 4 };
+  }
+
   return {
     refs: baseRefs,
     worktrees,
     stashes,
     resolveLog,
+    resolveCommitDetail,
     resolveCommitFiles,
     resolveCommitDiff,
     runUpdate,

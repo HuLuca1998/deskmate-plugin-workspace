@@ -315,7 +315,7 @@
       const visListeners = new Set();
       const watchListeners = new Map();
       let watchSeq = 1;
-      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commitFiles: 0, update: 0, push: 0 };
+      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commit: 0, commitFiles: 0, update: 0, push: 0 };
 
       function apiErr(code, message, paramsObj) {
         const err = new Error(message);
@@ -511,6 +511,11 @@
             },
             ...(is110
               ? {
+                  async commit(project, opts) {
+                    callCounts.commit++;
+                    ensureGranted(project);
+                    return mockGit.resolveCommitDetail(opts?.commit);
+                  },
                   async commitFiles(project, opts) {
                     callCounts.commitFiles++;
                     ensureGranted(project);

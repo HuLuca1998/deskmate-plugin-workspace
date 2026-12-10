@@ -5,6 +5,7 @@
  * - 窄屏/中屏下作为抽屉覆盖层滑入展示。
  */
 import { classifyCommitKind } from "../core/branch-history.js";
+import { normalizeCommitBody, planCommitBranchesView } from "../core/commit-detail.js";
 import { formatCount, formatRelativeTime, shortOid } from "../core/format.js";
 import { clampNumber, DETAIL_SPLIT_MAX, DETAIL_SPLIT_MIN, formatCommitTimestamp, } from "../core/git-layout.js";
 import { describeUpstream } from "../core/git-view.js";
@@ -32,6 +33,10 @@ export class GitInspectorView {
     renderedDetailKey = null;
     activeDetailOid = null;
     activeDetailKind = "normal";
+    commitBodySlot = null;
+    commitBranchesSlot = null;
+    branchesExpanded = false;
+    lastDetailState = { status: "unsupported" };
     constructor(callbacks) {
         this.callbacks = callbacks;
         this.rootEl.setAttribute("aria-label", "变更文件树与提交说明");
@@ -100,6 +105,11 @@ export class GitInspectorView {
             preserveScroll: false,
         });
     }
+    updateCommitDetail(oid, state) {
+        if (this.activeDetailOid !== oid || this.activeDetailKind === "stash")
+            return;
+        this.applyCommitDetail(state);
+    }
     renderUncommitted(branch, repo, classified, selectedDiff, preserveScroll = true) {
         this.renderedDetailKey = null;
         this.activeDetailOid = null;
@@ -139,7 +149,7 @@ export class GitInspectorView {
             : []));
         this.detailBody.replaceChildren(info);
     }
-    renderCommit(commit, repo, filesState, activeFilePath = null) {
+    renderCommit(commit, repo, filesState, detailState, activeFilePath = null) {
         const kind = classifyCommitKind(commit);
         const key = `commit:${commit.oid}`;
         this.activeDetailOid = commit.oid;
@@ -149,6 +159,7 @@ export class GitInspectorView {
         this.filesView.rootEl.hidden = false;
         if (this.renderedDetailKey !== key) {
             this.renderedDetailKey = key;
+            this.branchesExpanded = false;
             const barNodes = [
                 icon(kind === "merge" ? "git-merge" : "git-commit", "ic-xs"),
                 el("span", "detail-bar-title mono", shortOid(commit.oid)),
@@ -162,8 +173,9 @@ export class GitInspectorView {
                 barNodes.push(el("span", "subdir-pill", "子目录"));
             this.detailBarInfo.replaceChildren(...barNodes);
             const box = el("div", "commit-msg-box is-swap");
-            const subj = el("pre", "commit-msg-subject mono", commit.subject || "(无提交说明)");
-            box.appendChild(subj);
+            box.appendChild(el("pre", "commit-msg-subject mono", commit.subject || "(无提交说明)"));
+            this.commitBodySlot = Object.assign(el("div", "commit-body-slot"), { hidden: true });
+            box.appendChild(this.commitBodySlot);
             const meta = el("dl", "commit-detail-grid");
             const addRow = (k, node, cls = "") => {
                 meta.appendChild(el("dt", "", k));
@@ -194,8 +206,12 @@ export class GitInspectorView {
             }
             addRow("父提交", parentsWrap);
             box.appendChild(meta);
+            this.commitBranchesSlot = Object.assign(el("div", "commit-branches-box"), { hidden: true });
+            box.appendChild(this.commitBranchesSlot);
             this.detailBody.replaceChildren(box);
+            this.detailBody.scrollTop = 0;
         }
+        this.applyCommitDetail(detailState);
         this.filesView.render({
             ownerKey: commit.oid,
             state: filesState,
@@ -203,6 +219,85 @@ export class GitInspectorView {
             activePath: activeFilePath,
             preserveScroll: false,
         });
+    }
+    applyCommitDetail(state) {
+        this.lastDetailState = state;
+        if (!this.commitBodySlot || !this.commitBranchesSlot)
+            return;
+        if (state.status === "unsupported") {
+            this.commitBodySlot.hidden = true;
+            this.commitBodySlot.replaceChildren();
+            this.commitBranchesSlot.hidden = true;
+            this.commitBranchesSlot.replaceChildren();
+            return;
+        }
+        if (state.status === "loading") {
+            this.commitBodySlot.hidden = true;
+            this.commitBodySlot.replaceChildren();
+            this.commitBranchesSlot.hidden = false;
+            this.commitBranchesSlot.replaceChildren(el("span", "commit-branches-meta", "正在读取提交正文与所属分支…"));
+            return;
+        }
+        if (state.status === "error") {
+            this.commitBodySlot.hidden = true;
+            this.commitBodySlot.replaceChildren();
+            this.commitBranchesSlot.hidden = false;
+            const retry = iconButton("refresh", "重试读取提交详情", () => {
+                if (this.activeDetailOid)
+                    this.callbacks.onRetryCommitDetail(this.activeDetailOid);
+            }, "cfile-tool-btn");
+            this.commitBranchesSlot.replaceChildren(el("span", "commit-branches-meta tone-danger", state.message), retry);
+            return;
+        }
+        const bodyText = normalizeCommitBody(state.detail.body);
+        if (bodyText || state.detail.truncated) {
+            const nodes = [];
+            if (bodyText)
+                nodes.push(el("pre", "commit-msg-body mono", bodyText));
+            if (state.detail.truncated) {
+                nodes.push(el("div", "commit-body-truncated", "正文超过上限已截断，未显示完整内容"));
+            }
+            this.commitBodySlot.replaceChildren(...nodes);
+            this.commitBodySlot.hidden = false;
+        }
+        else {
+            this.commitBodySlot.hidden = true;
+            this.commitBodySlot.replaceChildren();
+        }
+        const plan = planCommitBranchesView({
+            branches: state.detail.branches,
+            branchesTotal: state.detail.branchesTotal,
+            expanded: this.branchesExpanded,
+        });
+        const branchNodes = [el("span", "commit-branches-head", plan.headerText)];
+        plan.shown.forEach((name, idx) => {
+            if (idx > 0)
+                branchNodes.push(document.createTextNode(", "));
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "commit-branch-link mono";
+            btn.textContent = name;
+            btn.title = `在分支树中定位 ${name} 并查看它的提交历史`;
+            btn.addEventListener("click", () => this.callbacks.onSelectBranch(name));
+            branchNodes.push(btn);
+        });
+        if (plan.canExpand) {
+            branchNodes.push(document.createTextNode("… "));
+            const more = Object.assign(el("button", "commit-branches-toggle", "全部显示"), { type: "button" });
+            more.addEventListener("click", () => { this.branchesExpanded = true; this.applyCommitDetail(this.lastDetailState); });
+            branchNodes.push(more);
+        }
+        else if (plan.canCollapse) {
+            branchNodes.push(document.createTextNode(" "));
+            const less = Object.assign(el("button", "commit-branches-toggle", "收起"), { type: "button" });
+            less.addEventListener("click", () => { this.branchesExpanded = false; this.applyCommitDetail(this.lastDetailState); });
+            branchNodes.push(less);
+        }
+        if (plan.overflowNote) {
+            branchNodes.push(el("span", "commit-branches-overflow", `（${plan.overflowNote}）`));
+        }
+        this.commitBranchesSlot.replaceChildren(...branchNodes);
+        this.commitBranchesSlot.hidden = false;
     }
     renderStash(stash, filesState, activeFilePath = null) {
         const key = `stash:${stash.ref}:${stash.oid}`;

@@ -149,6 +149,42 @@ await withPage(async (page) => {
   await page.screenshot({ path: path.join(shotsDir, "state-git-commit-200files.png") });
 }, { width: 1400, height: 360 });
 
+// 2e. 提交详情多行正文 + 60 个分支列表（收起态 & 点击「全部显示」展开态 + 点击分支定位跳转）
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  const fl = await waitFrameReady(page, ".commit-msg-body");
+  await fl.locator(".commit-branches-toggle").waitFor({ state: "visible", timeout: 5_000 });
+  const collapsedLinks = await fl.locator(".commit-branch-link").count();
+  if (collapsedLinks !== 5) throw new Error(`Expected 5 collapsed branch links, got ${collapsedLinks}`);
+  const cf = await childFrameOf(page);
+  await cf.evaluate(() => {
+    const body = document.querySelector(".detail-body") as HTMLElement | null;
+    if (body) body.scrollTop = body.scrollHeight;
+  });
+  await page.waitForTimeout(180);
+  await page.screenshot({ path: path.join(shotsDir, "state-git-commit-detail-collapsed.png") });
+
+  await fl.locator(".commit-branches-toggle").click();
+  await fl.locator(".commit-branches-overflow").waitFor({ state: "visible", timeout: 5_000 });
+  const expandedLinks = await fl.locator(".commit-branch-link").count();
+  const overflowTxt = (await fl.locator(".commit-branches-overflow").textContent()) ?? "";
+  if (expandedLinks !== 50 || !overflowTxt.includes("50") || !overflowTxt.includes("60")) {
+    throw new Error(`Expanded branches mismatch: count=${expandedLinks}, overflow=${overflowTxt}`);
+  }
+  await cf.evaluate(() => {
+    const body = document.querySelector(".detail-body") as HTMLElement | null;
+    if (body) body.scrollTop = body.scrollHeight;
+  });
+  await page.waitForTimeout(180);
+  await page.screenshot({ path: path.join(shotsDir, "state-git-commit-detail-expanded.png") });
+
+  // 点击所属分支之一（design/assets）→ 在分支树定位并切换历史
+  await fl.locator(".commit-branch-link", { hasText: "design/assets" }).first().click();
+  await fl.locator(".branch-filter-pill.is-foreign").waitFor({ state: "visible", timeout: 5_000 });
+  const viewingRef = await cf.evaluate(() => (window as any).__WORKSPACE_METRICS__().viewingRef);
+  if (viewingRef !== "design/assets") throw new Error(`Expected branch click to view design/assets, got ${viewingRef}`);
+}, { width: 1400, height: 640 });
+
 // 3. 右键菜单开着（本地分支右键：验证查看/更新/推送… 且不改变 viewingRef）
 await withPage(async (page) => {
   await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
@@ -262,6 +298,11 @@ await withPage(async (page) => {
   if (note !== "还看不到") throw new Error(`Host 1.9 fallback note mismatch: ${note}`);
   const writeBtns = await fl.locator('.rail-btn:not([hidden])[title*="更新"], .rail-btn:not([hidden])[title*="推送"]').count();
   if (writeBtns !== 0) throw new Error(`Host 1.9 must not render write toolbar buttons, got ${writeBtns}`);
+  const bodyVisible = await fl.locator(".commit-msg-body").count();
+  const branchesVisible = await fl.locator(".commit-branch-link").count();
+  if (bodyVisible !== 0 || branchesVisible !== 0) {
+    throw new Error(`Host 1.9 must not render commit body/branches, got body=${bodyVisible}, branches=${branchesVisible}`);
+  }
   await page.waitForTimeout(160);
   await page.screenshot({ path: path.join(shotsDir, "state-git-host19-fallback.png") });
 }, { width: 1200, height: 260 });
@@ -322,6 +363,7 @@ await withPage(async (page) => {
   await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&commits=1000&embed=1`);
   await waitFrameReady(page, ".commit-trow[role='option']");
   await page.waitForTimeout(200);
+  const commitCallsBefore = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().commit);
   const cf = await childFrameOf(page);
   const bench = await cf.evaluate(async () => {
     const list = document.querySelector(".commit-vlist") as HTMLElement;
@@ -346,6 +388,10 @@ await withPage(async (page) => {
       over20: deltas.filter((d) => d > 20).length,
     };
   });
+  const commitCallsAfter = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().commit);
+  if (commitCallsAfter !== commitCallsBefore) {
+    throw new Error(`Scrolling commit list triggered ctx.git.commit (${commitCallsBefore} -> ${commitCallsAfter})`);
+  }
   console.log(`1000-commits-scroll-bench: ${JSON.stringify(bench)}`);
   if (bench.totalRows < 1000 || bench.maxDom > 60) {
     throw new Error(`1000-commits DOM budget failed: ${JSON.stringify(bench)}`);

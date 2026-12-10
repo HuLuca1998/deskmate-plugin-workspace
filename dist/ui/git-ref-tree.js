@@ -183,16 +183,19 @@ export class GitRefTreeView {
     }
     /** 定位并滚入当前检出分支（GoLand 工具列「定位当前分支」按钮）。 */
     locateCurrent() {
+        const cur = this.refs.find((r) => !r.remote && r.current);
+        this.locateRowById(cur ? `local:ref:${cur.name}` : HEAD_ROW_ID);
+    }
+    /** 清筛选、展开祖先目录并将指定分支/引用行滚入视口与焦点。 */
+    locateRowById(rowId) {
         if (this.filterQuery.trim())
             this.clearFilter();
-        const cur = this.refs.find((r) => !r.remote && r.current);
-        const targetId = cur ? `local:ref:${cur.name}` : HEAD_ROW_ID;
-        const changed = this.expandAncestorsForRowId(targetId);
+        const changed = this.expandAncestorsForRowId(rowId);
         if (changed) {
             this.rebuild(true);
             this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
         }
-        const idx = this.rows.findIndex((r) => r.id === targetId);
+        const idx = this.rows.findIndex((r) => r.id === rowId);
         if (idx >= 0)
             this.focusRowAt(idx);
     }

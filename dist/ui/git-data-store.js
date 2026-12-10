@@ -19,6 +19,7 @@ const wrap = (p) => p.then((val) => ({ ok: true, val }), (err) => ({ ok: false, 
 export class GitDataStore {
     canUseBranchHistory;
     canUseCommitFiles;
+    canUseCommitDetail;
     canWriteBase;
     repoInfo = null;
     classified = classifyGitStatus(null);
@@ -41,11 +42,15 @@ export class GitDataStore {
     writeInFlight = false;
     detailFilesOid = null;
     detailFilesState = { status: "unsupported" };
+    detailCommitOid = null;
+    detailCommitState = { status: "unsupported" };
     lastStagedNumstat = [];
     lastUnstagedNumstat = [];
     historyToken = 0;
     filesToken = 0;
+    detailToken = 0;
     filesCache = new Map();
+    detailCache = new Map();
     ctx;
     getProject;
     constructor(ctx, getProject) {
@@ -53,6 +58,7 @@ export class GitDataStore {
         this.getProject = getProject;
         this.canUseBranchHistory = supportsGit110(ctx);
         this.canUseCommitFiles = this.canUseBranchHistory && typeof ctx.git.commitFiles === "function";
+        this.canUseCommitDetail = this.canUseBranchHistory && typeof ctx.git.commit === "function";
         this.canWriteBase =
             supportsGitWrite(ctx) &&
                 typeof ctx.git.update === "function" &&
@@ -124,6 +130,16 @@ export class GitDataStore {
         this.hasMoreCommits = true;
         this.switchingBranch = false;
         this.logError = this.refsError = this.wtError = this.stashError = undefined;
+        this.detailCache.clear();
+        this.cancelCommitLoads();
+    }
+    /** 取消在途的提交文件与提交详情请求（切到非单选提交或离开时调用）。 */
+    cancelCommitLoads() {
+        this.filesToken++;
+        this.detailToken++;
+    }
+    cancelCommitDetailLoad() {
+        this.detailToken++;
     }
     applySharedStatus(raw) {
         this.classified = classifyGitStatus(raw, {
@@ -169,6 +185,7 @@ export class GitDataStore {
         if (refsOut.ok) {
             this.refs = refsOut.val;
             this.refsError = undefined;
+            this.detailCache.clear();
         }
         else
             this.refsError = formatApiError(refsOut.err, "读取分支失败");
@@ -377,6 +394,62 @@ export class GitDataStore {
                 return;
             this.detailFilesState = { status: "error", message: formatApiError(err, "读取变更文件失败。") };
             onUpdate(oid, this.detailFilesState);
+        }
+    }
+    getCommitDetailState(oid) {
+        if (this.detailCommitOid === oid)
+            return this.detailCommitState;
+        if (!this.canUseCommitDetail)
+            return { status: "unsupported" };
+        const cached = this.detailCache.get(oid.toLowerCase());
+        return cached ? { status: "ready", detail: cached } : { status: "loading" };
+    }
+    /** 按需拉取提交正文全文与所属分支；换提交时递增 token 取消上一次在途请求，宿主 <1.10 静默跳过。 */
+    async loadCommitDetail(oid, force, onUpdate) {
+        if (!this.canUseCommitDetail) {
+            this.detailCommitOid = oid;
+            this.detailCommitState = { status: "unsupported" };
+            onUpdate(oid, this.detailCommitState);
+            return;
+        }
+        const cleanOid = oid.toLowerCase();
+        if (!isValidCommitOid(cleanOid)) {
+            this.detailCommitOid = oid;
+            this.detailCommitState = { status: "error", message: "提交号格式无效，无法读取提交详情。" };
+            onUpdate(oid, this.detailCommitState);
+            return;
+        }
+        const cached = !force ? this.detailCache.get(cleanOid) : undefined;
+        if (cached) {
+            this.detailToken++;
+            this.detailCommitOid = oid;
+            this.detailCommitState = { status: "ready", detail: cached };
+            onUpdate(oid, this.detailCommitState);
+            return;
+        }
+        const token = ++this.detailToken;
+        const projectId = this.getProject();
+        this.detailCommitOid = oid;
+        this.detailCommitState = { status: "loading" };
+        onUpdate(oid, this.detailCommitState);
+        try {
+            const detail = await this.ctx.git.commit(projectId, { commit: cleanOid });
+            if (token !== this.detailToken || projectId !== this.getProject())
+                return;
+            this.detailCache.set(cleanOid, detail);
+            if (this.detailCache.size > FILES_CACHE_CAP) {
+                const oldest = this.detailCache.keys().next().value;
+                if (oldest)
+                    this.detailCache.delete(oldest);
+            }
+            this.detailCommitState = { status: "ready", detail };
+            onUpdate(oid, this.detailCommitState);
+        }
+        catch (err) {
+            if (token !== this.detailToken || projectId !== this.getProject())
+                return;
+            this.detailCommitState = { status: "error", message: formatApiError(err, "读取提交详情失败。") };
+            onUpdate(oid, this.detailCommitState);
         }
     }
     buildHistoryBanner() {
