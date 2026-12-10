@@ -127,11 +127,11 @@ export class GitInspectorView {
     // 变更文件区：诚实反映 SDK 1.9 边界（尚无按提交列文件的接口），不造假数据
     const filesBox = el("div", "commit-files-box");
     const filesHead = el("div", "commit-files-head");
-    filesHead.append(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-note", "接口待扩展"));
+    filesHead.append(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-note", "还看不到"));
     const filesDesc = el(
       "p",
       "commit-files-desc",
-      `当前宿主接口 1.9 尚未提供按提交读取文件列表的能力（${branch.label}）；待宿主开放 git.commitFiles 后将在此列出并支持一键在预览视图打开。`,
+      "这一版还列不出这次提交改了哪些文件，后面的版本会补上，并且点一下就能在预览里看。",
     );
     filesBox.append(filesHead, filesDesc);
     card.appendChild(filesBox);

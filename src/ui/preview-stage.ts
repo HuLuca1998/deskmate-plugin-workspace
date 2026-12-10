@@ -408,7 +408,7 @@ export class PreviewStageView {
       iconName: "git-commit",
       tone: "warn",
       title: `暂不支持直接读取提交 ${oid.slice(0, 7)} 的文件内容`,
-      desc: "当前宿主接口 1.9 尚未开放按提交读取历史文件与提交级 Diff 的只读接口。",
+      desc: "这一版还看不了某次提交里的文件和改动，后面的版本会补上。",
       meta: relPath,
       extra: [backBtn],
     }));
