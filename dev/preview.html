@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.9）</title>
+    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.9 / 1.10）</title>
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; }
       html, body {
@@ -75,11 +75,15 @@
   <body>
     <div class="shell" id="shell">
       <header class="host-bar">
-        <span class="host-title">Deskmate 仿宿主 1.9</span>
+        <span class="host-title" id="hostTitle">Deskmate 仿宿主 1.10</span>
         <div class="host-group" role="group" aria-label="视图切换">
           <button type="button" class="host-btn" data-view="tree">文件树</button>
           <button type="button" class="host-btn" data-view="preview">预览</button>
           <button type="button" class="host-btn" data-view="git">Git</button>
+        </div>
+        <div class="host-group" role="group" aria-label="宿主接口版本">
+          <button type="button" class="host-btn" data-api="1.10">宿主 1.10</button>
+          <button type="button" class="host-btn" data-api="1.9">宿主 1.9</button>
         </div>
         <div class="host-group" role="group" aria-label="深浅主题">
           <button type="button" class="host-btn" data-scheme="dark">深色</button>
@@ -95,6 +99,7 @@
           <button type="button" class="host-btn" data-open="follow">跟随事件</button>
           <button type="button" class="host-btn" data-open="missing">缺失文件</button>
           <button type="button" class="host-btn" data-open="diff">开 Diff</button>
+          <button type="button" class="host-btn" data-open="commit-diff">提交 Diff</button>
           <button type="button" class="host-btn" data-open="commit">开提交</button>
         </div>
         <span class="host-metrics" id="metrics"></span>
@@ -107,6 +112,8 @@
     </div>
 
     <script type="module">
+      import { createMockGit110 } from "./mock-git.js";
+
       function buildThemeVars(scheme) {
         const dark = scheme === "dark";
         const t = dark
@@ -155,6 +162,7 @@
       let currentView = ["tree", "preview", "git"].includes(rawView) ? rawView : "tree";
       let currentScheme = params.get("theme") === "light" ? "light" : "dark";
       let authMode = params.get("auth") === "denied" ? "denied" : "granted";
+      let apiMode = params.get("api") === "1.9" ? "1.9" : "1.10";
       const sessionId = params.get("session") || "chat-demo-1";
       const projectId = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
@@ -277,7 +285,7 @@
       let pageVisible = params.get("visible") !== "0";
       const visListeners = new Set();
       const watchListeners = new Map();
-      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0 };
+      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commitFiles: 0 };
 
       function apiErr(code, message, paramsObj) {
         const err = new Error(message);
@@ -285,6 +293,8 @@
         if (paramsObj) err.params = paramsObj;
         return err;
       }
+
+      const mockGit = createMockGit110(fixture, syntheticRefs, apiErr);
 
       function ensureGranted(project) {
         if (!grantedSet.has(project)) throw apiErr(40303, "err.workspace.notGranted", { project, cap: "files" });
@@ -337,12 +347,14 @@
 
       function createMockCtx() {
         const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
+        const is110 = apiMode === "1.10";
+        const hostVersion = is110 ? "1.10.0" : "1.9.0";
         return {
           id: "workspace",
-          apiVersion: "1.9.0",
+          apiVersion: hostVersion,
           view: { id: currentView, session: sessionId, project: projectId },
           api: {
-            version: "1.9.0",
+            version: hostVersion,
             granted: { hosts: [], media: false, pet: false, systemMonitor: false, tools: true, workspace: { files: true, git: true } },
           },
           async open(target, opts = {}) {
@@ -439,16 +451,29 @@
             async log(project, opts = {}) {
               callCounts.log++;
               ensureGranted(project);
+              if (opts.ref !== undefined && !is110) {
+                throw apiErr(40001, "err.request.badJson", { field: "ref" });
+              }
               const skip = opts.skip ?? 0;
-              return fixture.git.log.slice(skip, skip + (opts.limit ?? 50));
+              const list = mockGit.resolveLog(opts.ref);
+              return list.slice(skip, skip + (opts.limit ?? 50));
             },
+            ...(is110
+              ? {
+                  async commitFiles(project, opts) {
+                    callCounts.commitFiles++;
+                    ensureGranted(project);
+                    return mockGit.resolveCommitFiles(opts?.commit);
+                  },
+                }
+              : {}),
             async refs(project) {
               callCounts.refs++;
               ensureGranted(project);
-              return syntheticRefs ?? fixture.git.refs;
+              return mockGit.refs;
             },
-            async worktrees(project) { ensureGranted(project); return fixture.git.worktrees; },
-            async stashes(project) { ensureGranted(project); return fixture.git.stashes; },
+            async worktrees(project) { ensureGranted(project); return mockGit.worktrees; },
+            async stashes(project) { ensureGranted(project); return mockGit.stashes; },
             async numstat(project, opts = {}) {
               ensureGranted(project);
               return opts.staged ? fixture.git.stagedNumstat : fixture.git.unstagedNumstat;
@@ -456,6 +481,10 @@
             async diff(project, p, opts = {}) {
               callCounts.diff++;
               ensureGranted(project);
+              if (opts.commit !== undefined) {
+                if (!is110) throw apiErr(40001, "err.request.badJson", { field: "commit" });
+                return mockGit.resolveCommitDiff(p, opts.commit);
+              }
               return fixture.git.diffs[`${opts.staged ? "staged" : "unstaged"}:${p}`] || { patch: "", truncated: false };
             },
           },
@@ -509,7 +538,9 @@
           const t = applyThemeToDoc(frame.contentDocument, currentScheme);
           for (const fn of themeListeners) fn(t);
         }
+        document.getElementById("hostTitle").textContent = `Deskmate 仿宿主 ${apiMode}`;
         document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("is-on", b.dataset.view === currentView));
+        document.querySelectorAll("[data-api]").forEach((b) => b.classList.toggle("is-on", b.dataset.api === apiMode));
         document.querySelectorAll("[data-scheme]").forEach((b) => b.classList.toggle("is-on", b.dataset.scheme === currentScheme));
         document.querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("is-on", b.dataset.auth === authMode));
       }
@@ -541,6 +572,7 @@
       }
 
       document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { currentView = b.dataset.view; syncHostUI(); loadPage(); }));
+      document.querySelectorAll("[data-api]").forEach((b) => b.addEventListener("click", () => { apiMode = b.dataset.api; syncHostUI(); loadPage(); }));
       document.querySelectorAll("[data-scheme]").forEach((b) => b.addEventListener("click", () => { currentScheme = b.dataset.scheme; syncHostUI(); }));
       document.querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => {
         authMode = b.dataset.auth; grantedSet.clear();
@@ -557,6 +589,9 @@
         else if (kind === "diff") {
           const firstChanged = fixture.git.status.files[0]?.path || "README.md";
           dispatchOpen({ target: { kind: "gitDiff", project: projectId, path: firstChanged }, source: "agent" });
+        } else if (kind === "commit-diff") {
+          const oid = fixture.git.log[0]?.oid || "b76f6453295f576c2f088d159b522e6673ee01ea";
+          dispatchOpen({ target: { kind: "gitDiff", project: projectId, path: "server/src/plugins/sdk-types.ts", commit: oid }, source: "user" });
         } else if (kind === "commit") {
           const oid = fixture.git.log[1]?.oid || fixture.git.log[0]?.oid || "0000000";
           dispatchOpen({ target: { kind: "commit", project: projectId, oid }, source: "user" });

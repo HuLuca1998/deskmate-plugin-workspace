@@ -4,7 +4,8 @@
  *   - 文件树：240×640、600×200
  *   - 预览：520×640、340×640、900×200
  *   - Git：1200×260、1200×160、420×640
- * - 状态图：200+ 分支树（展开 / 全折叠 / 筛选中）、未授权（树 240×640 & Git 1200×160）、空态（预览带最近文件 & 空项目树）；
+ * - 状态图：200+ 分支树、点选其他分支历史（深浅 × 1200×260 / 420×640）、提交文件列表（少量 / 200 文件 / 1200×160 极矮双栏）、
+ *   预览提交内 Diff（深浅）、宿主 1.9 降级态、未授权与空态；
  * - 性能压测：2000 条分支引用树滚动帧间隔 + 5 万文件树滚动帧间隔。
  */
 import fs from "node:fs";
@@ -129,16 +130,128 @@ for (const theme of ["dark", "light"] as const) {
       await page.goto(`${baseUrl}?view=git&theme=${theme}&auth=granted&conflict=1&embed=1`);
       const fl = await waitFrameReady(page, ".change-row");
       if (width === 1200 && height === 260) {
-        // 切到历史并选中第一条提交，展示三栏完整联动
+        // 切到历史并选中第一条提交，展示三栏完整联动与少量变更文件（含改名与二进制）
         await fl.locator(".mid-seg .seg-btn").nth(1).click();
         await fl.locator(".commit-row").first().waitFor({ state: "visible", timeout: 5_000 });
         await fl.locator(".commit-row").first().click();
+        await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
       }
       await page.waitForTimeout(240);
       await page.screenshot({ path: path.join(shotsDir, `git-${theme}-${width}x${height}.png`) });
     }, { width, height });
   }
 }
+
+// 3b. 点选其他分支历史（深浅 × 1200×260 & 420×640）+ 极矮 1200×160 提交详情双栏
+for (const theme of ["dark", "light"] as const) {
+  await withPage(async (page) => {
+    await page.goto(`${baseUrl}?view=git&theme=${theme}&auth=granted&embed=1`);
+    const fl = await waitFrameReady(page, ".ref-row");
+    const cf = await childFrameOf(page);
+    // 筛选 design/assets 并点击查看其历史（验证筛选后点选 + 独有提交圆点 + 回当前按钮 + 变更文件列表）
+    await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.setRefFilter("design/assets"));
+    await page.waitForTimeout(160);
+    await fl.locator(".ref-row.is-branch").first().click();
+    await fl.locator(".return-current-btn").first().waitFor({ state: "visible", timeout: 5_000 });
+    await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
+    await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.setRefFilter(""));
+    await page.waitForTimeout(240);
+    await page.screenshot({ path: path.join(shotsDir, `branch-history-${theme}-1200x260.png`) });
+  }, { width: 1200, height: 260 });
+
+  await withPage(async (page) => {
+    await page.goto(`${baseUrl}?view=git&theme=${theme}&auth=granted&embed=1`);
+    const fl = await waitFrameReady(page, ".narrow-bar");
+    await fl.locator(".narrow-bar .seg-btn").nth(2).click();
+    await fl.locator(".ref-row").first().waitFor({ state: "visible", timeout: 5_000 });
+    const cf = await childFrameOf(page);
+    await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.setRefFilter("design/assets"));
+    await page.waitForTimeout(160);
+    await fl.locator(".ref-row.is-branch").first().click();
+    await fl.locator(".history-narrow-banner .return-current-btn").waitFor({ state: "visible", timeout: 5_000 });
+    await page.waitForTimeout(220);
+    await page.screenshot({ path: path.join(shotsDir, `branch-history-${theme}-420x640.png`) });
+  }, { width: 420, height: 640 });
+}
+
+// 3c. 1200×160 极矮三栏下选中提交：验证右栏左右双栏排版不挤压
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  const fl = await waitFrameReady(page, ".mid-seg .seg-btn");
+  await fl.locator(".mid-seg .seg-btn").nth(1).click();
+  await fl.locator(".commit-row").first().waitFor({ state: "visible", timeout: 5_000 });
+  await fl.locator(".commit-row").first().click();
+  await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: path.join(shotsDir, "state-git-commit-1200x160.png") });
+}, { width: 1200, height: 160 });
+
+// 3d. 提交详情 200 个变更文件（虚拟列表 DOM 预算核验）+ 少量文件对比
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  const fl = await waitFrameReady(page, ".mid-seg .seg-btn");
+  await fl.locator(".mid-seg .seg-btn").nth(1).click();
+  await fl.locator(".commit-row").nth(1).waitFor({ state: "visible", timeout: 5_000 });
+  await fl.locator(".commit-row").nth(1).click();
+  await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
+  await page.waitForTimeout(220);
+  const cf = await childFrameOf(page);
+  const metrics = await cf.evaluate(() => (window as any).__WORKSPACE_METRICS__());
+  if (metrics.totalFiles !== 200 || metrics.mountedFiles > 60) {
+    throw new Error(`200-files virtual list budget failed: ${JSON.stringify(metrics)}`);
+  }
+  await page.screenshot({ path: path.join(shotsDir, "state-git-commit-200files.png") });
+}, { width: 1200, height: 300 });
+
+// 3e. 预览视图查看提交内改动（深浅双主题）
+const firstCommitOid = fixture.git.log[0]?.oid ?? "b76f6453295f576c2f088d159b522e6673ee01ea";
+for (const theme of ["dark", "light"] as const) {
+  await withPage(async (page) => {
+    await page.goto(`${baseUrl}?view=preview&theme=${theme}&auth=granted&embed=1`);
+    await waitFrameReady(page, ".state-card");
+    await triggerOpen(page, {
+      target: { kind: "gitDiff", project: "deskmate", path: "server/src/plugins/sdk-types.ts", commit: firstCommitOid },
+      source: "user",
+    });
+    await waitFrameReady(page, ".diff-row");
+    await page.waitForTimeout(220);
+    const cf = await childFrameOf(page);
+    const barOk = await cf.evaluate(() => {
+      const bar = document.querySelector(".preview-bar") as HTMLElement;
+      const acts = document.querySelector(".view-bar-actions") as HTMLElement;
+      return acts.getBoundingClientRect().right <= bar.getBoundingClientRect().right + 1;
+    });
+    if (!barOk) throw new Error(`Commit diff preview bar overflow (${theme})`);
+    await page.screenshot({ path: path.join(shotsDir, `preview-commit-diff-${theme}-520x640.png`) });
+  }, { width: 520, height: 640 });
+}
+
+// 3f. 宿主 1.9 降级验证（Git 提交详情保留「还看不到」、点分支不报错；预览提交内 Diff 给温和提示）
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=git&api=1.9&theme=dark&auth=granted&embed=1`);
+  const fl = await waitFrameReady(page, ".mid-seg .seg-btn");
+  await fl.locator(".mid-seg .seg-btn").nth(1).click();
+  await fl.locator(".commit-row").first().waitFor({ state: "visible", timeout: 5_000 });
+  await fl.locator(".commit-row").first().click();
+  await fl.locator(".commit-files-note").waitFor({ state: "visible", timeout: 5_000 });
+  // 点左栏非当前分支应静默不报错
+  await fl.locator(".ref-row.is-branch").first().click();
+  await page.waitForTimeout(200);
+  const note = await fl.locator(".commit-files-note").textContent();
+  if (note !== "还看不到") throw new Error(`Host 1.9 fallback note mismatch: ${note}`);
+  await page.screenshot({ path: path.join(shotsDir, "state-git-host19-fallback.png") });
+}, { width: 1200, height: 260 });
+
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=preview&api=1.9&theme=dark&auth=granted&embed=1`);
+  await waitFrameReady(page, ".state-card");
+  await triggerOpen(page, {
+    target: { kind: "gitDiff", project: "deskmate", path: "server/src/plugins/sdk-types.ts", commit: firstCommitOid },
+    source: "user",
+  });
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: path.join(shotsDir, "state-preview-host19-fallback.png") });
+}, { width: 520, height: 420 });
 
 // 4. 状态图：200+ 分支树（展开 / 全折叠 / 筛选中）、未授权、空态
 await withPage(async (page) => {

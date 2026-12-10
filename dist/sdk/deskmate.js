@@ -1,5 +1,5 @@
 /**
- * Deskmate 插件接口 1.9.0 类型定义与连接桥。
+ * Deskmate 插件接口 1.10.0 类型定义与连接桥（向后兼容 1.9 宿主）。
  * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
  */
 var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {

@@ -61,9 +61,13 @@ export function parsePreviewSessionState(raw) {
     }
     const o = raw;
     const filePath = cleanStr(o.filePath);
+    const rawCommit = cleanStr(o.commitOid);
+    const commitOid = rawCommit && /^[0-9a-f]{7,40}$/.test(rawCommit) ? rawCommit : undefined;
+    const tab = o.tab === "diff" ? "diff" : o.tab === "commit-file" && commitOid ? "commit-file" : "content";
     return {
         ...(filePath ? { filePath } : {}),
-        tab: o.tab === "diff" ? "diff" : "content",
+        tab,
+        ...(tab === "commit-file" && commitOid ? { commitOid } : {}),
         mdMode: o.mdMode === "source" ? "source" : "rendered",
         scrollTop: cleanNum(o.scrollTop) ?? 0,
         recentFiles: cleanStrList(o.recentFiles, MAX_RECENT_FILES),
@@ -82,10 +86,16 @@ export function parseGitSessionState(raw) {
     }
     const o = raw;
     const selectedCommitOid = cleanStr(o.selectedCommitOid);
+    const viewingRef = cleanStr(o.viewingRef);
+    const viewingKind = o.viewingKind === "worktree" ? "worktree" : o.viewingKind === "branch" ? "branch" : undefined;
+    const viewingRemote = typeof o.viewingRemote === "boolean" ? o.viewingRemote : undefined;
     return {
         tab: o.tab === "history" ? "history" : "changes",
         narrowTab: o.narrowTab === "history" || o.narrowTab === "refs" ? o.narrowTab : "changes",
         ...(selectedCommitOid ? { selectedCommitOid } : {}),
+        ...(viewingRef ? { viewingRef } : {}),
+        ...(viewingRef && viewingKind ? { viewingKind } : {}),
+        ...(viewingRef && viewingRemote !== undefined ? { viewingRemote } : {}),
         changesScrollTop: cleanNum(o.changesScrollTop) ?? 0,
         historyScrollTop: cleanNum(o.historyScrollTop) ?? 0,
         refsScrollTop: cleanNum(o.refsScrollTop) ?? 0,

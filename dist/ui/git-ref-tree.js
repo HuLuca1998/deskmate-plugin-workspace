@@ -27,6 +27,8 @@ export class GitRefTreeView {
     refsError;
     wtError;
     stashError;
+    viewingRowId = null;
+    canBrowseRefs = false;
     expanded = new Set();
     hasInitExpanded = false;
     filterQuery = "";
@@ -80,6 +82,13 @@ export class GitRefTreeView {
             else if (ev.key === "ArrowDown") {
                 ev.preventDefault();
                 this.focusRowAt(0);
+            }
+            else if (ev.key === "Enter" && this.canBrowseRefs) {
+                const firstLeaf = this.rows.find((r) => r.kind === "branch" || r.kind === "worktree" || r.kind === "stash");
+                if (firstLeaf) {
+                    ev.preventDefault();
+                    this.activateRow(firstLeaf);
+                }
             }
         });
         this.listEl.setAttribute("role", "tree");
@@ -143,6 +152,8 @@ export class GitRefTreeView {
         this.refs = opts.refs;
         this.worktrees = opts.worktrees;
         this.stashes = opts.stashes;
+        this.viewingRowId = opts.viewingRowId ?? null;
+        this.canBrowseRefs = Boolean(opts.canBrowseRefs);
         this.refsError = opts.refsError;
         this.wtError = opts.wtError;
         this.stashError = opts.stashError;
@@ -172,9 +183,54 @@ export class GitRefTreeView {
         this.preFilterSnap = null;
         if (snap)
             this.expanded = new Set(snap.expanded);
+        this.expandAncestorsForViewing();
         this.rebuild(false);
-        if (snap)
+        const viewIdx = this.viewingRowId ? this.rows.findIndex((r) => r.id === this.viewingRowId) : -1;
+        if (viewIdx >= 0)
+            this.vlist.scrollToIndex(viewIdx);
+        else if (snap)
             this.listEl.scrollTop = snap.scrollTop;
+    }
+    /** 展开正在查看项的沿途分组与目录并滚入视口，避免切分支或清空筛选后在树里找不到高亮项。 */
+    revealViewing() {
+        if (!this.viewingRowId || this.filterQuery.trim())
+            return;
+        const changed = this.expandAncestorsForViewing();
+        if (changed) {
+            this.rebuild(true);
+            this.callbacks.onExpandedChange([...this.expanded].slice(0, 400));
+        }
+        const idx = this.rows.findIndex((r) => r.id === this.viewingRowId);
+        if (idx >= 0)
+            this.vlist.scrollToIndex(idx);
+    }
+    expandAncestorsForViewing() {
+        const id = this.viewingRowId;
+        if (!id)
+            return false;
+        let changed = false;
+        const add = (k) => { if (!this.expanded.has(k)) {
+            this.expanded.add(k);
+            changed = true;
+        } };
+        if (id.startsWith("local:ref:") || id.startsWith("remote:ref:")) {
+            const section = id.startsWith("remote:ref:") ? "remote" : "local";
+            add(SECTION_IDS[section]);
+            const fullName = id.slice(section.length + 5);
+            const parts = fullName.split("/");
+            let acc = "";
+            for (let i = 0; i < parts.length - 1; i++) {
+                acc = acc ? `${acc}/${parts[i]}` : (parts[i] ?? "");
+                add(`${section}:${acc}`);
+            }
+        }
+        else if (id.startsWith("wt:")) {
+            add(SECTION_IDS.worktrees);
+        }
+        else if (id.startsWith("stash:")) {
+            add(SECTION_IDS.stashes);
+        }
+        return changed;
     }
     rebuild(preserveScroll) {
         if (this.isSubdir) {
@@ -188,6 +244,7 @@ export class GitRefTreeView {
             worktrees: this.worktrees,
             stashes: this.stashes,
             expanded: this.expanded,
+            viewingRowId: this.viewingRowId,
             filter: this.filterQuery,
             ...(this.refsError ? { refsError: this.refsError } : {}),
             ...(this.wtError ? { wtError: this.wtError } : {}),
@@ -206,6 +263,21 @@ export class GitRefTreeView {
         this.vlist.setItems(this.rows, preserveScroll);
     }
     activateRow(row) {
+        if (row.kind === "branch") {
+            if (this.canBrowseRefs)
+                this.callbacks.onSelectBranch(row.ref);
+            return;
+        }
+        if (row.kind === "worktree") {
+            if (this.canBrowseRefs)
+                this.callbacks.onSelectWorktree(row.worktree);
+            return;
+        }
+        if (row.kind === "stash") {
+            if (this.canBrowseRefs)
+                this.callbacks.onSelectStash(row.stash);
+            return;
+        }
         if (row.kind !== "section" && row.kind !== "folder")
             return;
         if (this.filterQuery.trim())
@@ -267,7 +339,12 @@ export class GitRefTreeView {
             return btn;
         }
         if (row.kind === "folder") {
-            btn.className = `ref-row is-folder${row.hasCurrent && !row.expanded ? " has-current" : ""}`;
+            const folderCls = [
+                "ref-row is-folder",
+                row.hasCurrent && !row.expanded ? "has-current" : "",
+                row.hasViewing && !row.expanded ? "has-viewing" : "",
+            ].filter(Boolean).join(" ");
+            btn.className = folderCls;
             btn.setAttribute("aria-expanded", String(row.expanded));
             btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
             btn.title = `${row.fullPath}（共 ${row.leafCount} 个分支）`;
@@ -279,12 +356,20 @@ export class GitRefTreeView {
             return btn;
         }
         if (row.kind === "branch") {
-            btn.className = `ref-row is-branch${row.ref.current ? " is-current" : ""}`;
+            const cls = [
+                "ref-row is-branch",
+                row.ref.current ? "is-current" : "",
+                row.viewing ? "is-viewing" : "",
+            ].filter(Boolean).join(" ");
+            btn.className = cls;
+            if (row.viewing)
+                btn.setAttribute("aria-current", "true");
             btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-            btn.title = `${row.fullName} (${shortOid(row.ref.oid)})${row.ref.upstream ? ` → ${row.ref.upstream}` : ""}`;
-            btn.append(el("span", `ref-dot${row.ref.current ? " is-on" : ""}`), el("span", "ref-label mono", row.label));
+            const baseTitle = `${row.fullName} (${shortOid(row.ref.oid)})${row.ref.upstream ? ` → ${row.ref.upstream}` : ""}`;
+            btn.title = this.canBrowseRefs ? `${baseTitle} · 点击只读查看提交历史` : baseTitle;
+            btn.append(el("span", `ref-dot${row.ref.current ? " is-checked-out" : ""}`), el("span", "ref-label mono", row.label));
             if (row.ref.current)
-                btn.appendChild(el("span", "ref-tag is-primary", "当前"));
+                btn.appendChild(el("span", "ref-tag tone-ok", "当前"));
             if (row.ref.gone)
                 btn.appendChild(el("span", "ref-tag tone-danger", "已删"));
             else if (row.abLabel)
@@ -292,20 +377,29 @@ export class GitRefTreeView {
             return btn;
         }
         if (row.kind === "worktree") {
-            btn.className = `ref-row is-worktree${row.worktree.current ? " is-current" : ""}`;
+            const cls = [
+                "ref-row is-worktree",
+                row.worktree.current ? "is-current" : "",
+                row.viewing ? "is-viewing" : "",
+            ].filter(Boolean).join(" ");
+            btn.className = cls;
+            if (row.viewing)
+                btn.setAttribute("aria-current", "true");
             btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-            btn.title = `${row.label} · ${row.subLabel}`;
-            btn.append(el("span", `ref-dot${row.worktree.current ? " is-on" : ""}`), el("span", "ref-label mono", row.label), el("span", "ref-sub-inline mono", row.subLabel));
+            btn.title = this.canBrowseRefs ? `${row.label} · ${row.subLabel} · 点击查看工作树历史` : `${row.label} · ${row.subLabel}`;
+            btn.append(el("span", `ref-dot${row.worktree.current ? " is-checked-out" : ""}`), el("span", "ref-label mono", row.label), el("span", "ref-sub-inline mono", row.subLabel));
             if (row.worktree.current)
-                btn.appendChild(el("span", "ref-tag is-primary", "当前"));
+                btn.appendChild(el("span", "ref-tag tone-ok", "当前"));
             else if (row.flags.length)
                 btn.appendChild(el("span", "ref-tag tone-warn", row.flags[0]));
             return btn;
         }
         // Stash 行
-        btn.className = "ref-row is-stash";
+        btn.className = `ref-row is-stash${row.viewing ? " is-viewing" : ""}`;
+        if (row.viewing)
+            btn.setAttribute("aria-current", "true");
         btn.style.paddingLeft = `${6 + row.depth * REF_INDENT_STEP}px`;
-        btn.title = `${row.label} · ${row.subLabel}`;
+        btn.title = this.canBrowseRefs ? `${row.label} · ${row.subLabel} · 点击查看暂存改动文件` : `${row.label} · ${row.subLabel}`;
         btn.append(el("span", "ref-stash-id mono", row.label), el("span", "ref-label", row.subLabel), el("span", "ref-sub-inline", formatRelativeTime(row.stash.time)));
         return btn;
     }
