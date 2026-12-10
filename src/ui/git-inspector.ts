@@ -1,12 +1,21 @@
 /**
- * Git 视图右栏详情检查器（宽屏三栏常驻；中/窄屏点提交时滑入展示）：
- * - 选中提交时：展示提交主题、完整哈希、作者、时间、可点击跳转的父提交及变更文件区（诚实说明 SDK 1.9 尚未开放提交级文件列表）；
- * - 未选提交且在「改动」页时：展示当前分支、上游同步状态（↓N ↑M）与改动分组摘要，避免宽屏三栏空置。
+ * Git 视图右栏详情检查器（宽屏三栏常驻；中/窄屏点提交或 Stash 时滑入展示）：
+ * - 选中提交 / Stash 时：上方（极矮宽屏时左侧）展示元信息，下方（右侧）用虚拟列表展示真实变更文件；
+ * - 1200×160 极矮三栏下自动切换为左右双栏，确保元信息与变更文件均清晰可读不挤压；
+ * - 未选提交且在「改动」页时：展示当前分支、上游同步状态（↓N ↑M）与改动分组摘要。
  */
+import { classifyCommitKind, type CommitKind } from "../core/branch-history.ts";
 import { formatCount, formatRelativeTime, shortOid } from "../core/format.ts";
 import type { BranchSummary, ClassifiedGitStatus } from "../core/git-status.ts";
 import { describeUpstream } from "../core/git-view.ts";
-import type { WorkspaceCommit, WorkspaceRepo } from "../sdk/deskmate.ts";
+import type {
+  WorkspaceCommit,
+  WorkspaceNumstat,
+  WorkspaceRepo,
+  WorkspaceStash,
+  WorkspaceWorktree,
+} from "../sdk/deskmate.ts";
+import { CommitFilesView, type CommitFilesState } from "./git-commit-files.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 
@@ -14,6 +23,8 @@ export interface GitInspectorCallbacks {
   onCloseOverlay: () => void;
   onRefresh: () => void;
   onJumpCommit: (oid: string) => void;
+  onOpenCommitFile: (oid: string, file: WorkspaceNumstat) => void;
+  onRetryCommitFiles: (oid: string) => void;
 }
 
 export class GitInspectorView {
@@ -22,7 +33,12 @@ export class GitInspectorView {
   private readonly headInfoEl = el("div", "inspector-head-info");
   private readonly refreshBtn: HTMLButtonElement;
   private readonly bodyEl = el("div", "inspector-body");
+  private readonly filesView: CommitFilesView;
   private readonly callbacks: GitInspectorCallbacks;
+
+  private renderedKey: string | null = null;
+  private activeDetailOid: string | null = null;
+  private activeDetailKind: CommitKind | "stash" = "normal";
 
   constructor(callbacks: GitInspectorCallbacks) {
     this.callbacks = callbacks;
@@ -34,7 +50,22 @@ export class GitInspectorView {
     this.refreshBtn = iconButton("refresh", "刷新 Git 状态、分支与提交历史", () => callbacks.onRefresh());
     head.append(this.backBtn, this.headInfoEl, this.refreshBtn);
 
+    this.filesView = new CommitFilesView({
+      onOpenFile: (file) => {
+        if (!this.activeDetailOid) return;
+        this.filesView.setActivePath(file.path);
+        this.callbacks.onOpenCommitFile(this.activeDetailOid, file);
+      },
+      onRetry: () => {
+        if (this.activeDetailOid) this.callbacks.onRetryCommitFiles(this.activeDetailOid);
+      },
+    });
+
     this.rootEl.append(head, this.bodyEl);
+  }
+
+  getMetrics(): { totalFiles: number; mountedFiles: number } {
+    return this.filesView.getMetrics();
   }
 
   setOverlayMode(isOverlay: boolean, open: boolean): void {
@@ -44,7 +75,25 @@ export class GitInspectorView {
     this.backBtn.hidden = !isOverlay;
   }
 
+  dispose(): void {
+    this.filesView.dispose();
+  }
+
+  /** 仅原地刷新当前提交/Stash 的变更文件区，不重绘元信息以免丢失选区或重播动画。 */
+  updateFiles(oid: string, state: CommitFilesState, activePath?: string | null): void {
+    if (this.activeDetailOid !== oid) return;
+    this.filesView.render({
+      state,
+      commitKind: this.activeDetailKind,
+      ...(activePath !== undefined ? { activePath } : {}),
+      preserveScroll: false,
+    });
+  }
+
   renderSummary(branch: BranchSummary, repo: WorkspaceRepo | null, classified: ClassifiedGitStatus): void {
+    this.renderedKey = null;
+    this.activeDetailOid = null;
+    this.bodyEl.classList.remove("is-detail-mode");
     this.renderBranchHeader(branch, repo);
 
     const wrap = el("div", "summary-wrap");
@@ -78,73 +127,142 @@ export class GitInspectorView {
     const tip = el("p", "summary-tip");
     tip.textContent = classified.totalChanges > 0
       ? "点击中栏改动文件，直接在右侧「预览」视图查看行内 Diff。"
-      : "切换到「历史」选中提交，可在此查看提交详情。";
+      : "点左侧分支或切换到「历史」选中提交，可在此查看变更文件。";
     wrap.appendChild(tip);
 
     this.bodyEl.replaceChildren(wrap);
   }
 
-  renderCommit(commit: WorkspaceCommit, branch: BranchSummary, repo: WorkspaceRepo | null): void {
-    this.headInfoEl.replaceChildren(
-      icon("git-commit", "ic-xs"),
-      el("span", "inspector-title mono", shortOid(commit.oid)),
-      el("span", "inspector-sub", formatRelativeTime(commit.time)),
-    );
-    if (repo?.subdir) this.headInfoEl.appendChild(el("span", "subdir-pill", "子目录"));
+  renderCommit(
+    commit: WorkspaceCommit,
+    repo: WorkspaceRepo | null,
+    filesState: CommitFilesState,
+    activeFilePath: string | null = null,
+  ): void {
+    const kind = classifyCommitKind(commit);
+    const key = `commit:${commit.oid}`;
+    this.activeDetailOid = commit.oid;
+    this.activeDetailKind = kind;
+    this.bodyEl.classList.add("is-detail-mode");
 
-    const card = el("div", "commit-detail is-swap");
-    card.appendChild(el("h3", "commit-detail-subject", commit.subject || "(无提交说明)"));
+    if (this.renderedKey !== key) {
+      this.renderedKey = key;
+      const headNodes: (HTMLElement | SVGSVGElement)[] = [
+        icon(kind === "merge" ? "git-merge" : "git-commit", "ic-xs"),
+        el("span", "inspector-title mono", shortOid(commit.oid)),
+        el("span", "inspector-sub", formatRelativeTime(commit.time)),
+      ];
+      if (kind === "merge") headNodes.push(el("span", "detail-kind-pill tone-warn", "合并"));
+      else if (kind === "initial") headNodes.push(el("span", "detail-kind-pill is-accent", "初始"));
+      if (repo?.subdir) headNodes.push(el("span", "subdir-pill", "子目录"));
+      this.headInfoEl.replaceChildren(...headNodes);
+      this.headInfoEl.title = `${commit.oid} · ${commit.author} <${commit.email}>`;
 
-    const meta = el("dl", "commit-detail-grid");
-    const addRow = (k: string, node: HTMLElement | string, cls = "") => {
-      meta.appendChild(el("dt", "", k));
-      const dd = el("dd", cls);
-      if (typeof node === "string") dd.textContent = node;
-      else dd.appendChild(node);
-      meta.appendChild(dd);
-    };
-    addRow("哈希", commit.oid, "mono is-oid");
-    addRow("作者", `${commit.author} <${commit.email}>`);
-    addRow("时间", new Date(commit.time * 1000).toLocaleString());
+      const card = el("div", "commit-detail is-swap");
+      const metaPane = el("div", "commit-meta-pane");
+      const subjectEl = el("h3", "commit-detail-subject", commit.subject || "(无提交说明)");
+      subjectEl.title = commit.subject || "(无提交说明)";
+      metaPane.appendChild(subjectEl);
 
-    const parentsWrap = el("span", "commit-parents");
-    if (commit.parents.length === 0) {
-      parentsWrap.textContent = "初始提交";
-    } else {
-      for (const p of commit.parents) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "parent-oid-btn mono";
-        b.textContent = shortOid(p);
-        b.title = `跳转到父提交 ${p}`;
-        b.addEventListener("click", () => this.callbacks.onJumpCommit(p));
-        parentsWrap.appendChild(b);
+      const meta = el("dl", "commit-detail-grid");
+      const addRow = (k: string, node: HTMLElement | string, cls = "") => {
+        meta.appendChild(el("dt", "", k));
+        const dd = el("dd", cls);
+        if (typeof node === "string") dd.textContent = node;
+        else dd.appendChild(node);
+        meta.appendChild(dd);
+      };
+      addRow("哈希", commit.oid, "mono is-oid");
+      addRow("作者", commit.email ? `${commit.author} <${commit.email}>` : commit.author);
+      addRow("时间", new Date(commit.time * 1000).toLocaleString());
+
+      const parentsWrap = el("span", "commit-parents");
+      if (commit.parents.length === 0) {
+        parentsWrap.textContent = "初始提交（无父提交）";
+      } else {
+        for (const p of commit.parents) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "parent-oid-btn mono";
+          b.textContent = shortOid(p);
+          b.title = `跳转到父提交 ${p}`;
+          b.addEventListener("click", () => this.callbacks.onJumpCommit(p));
+          parentsWrap.appendChild(b);
+        }
       }
+      addRow("父提交", parentsWrap);
+      metaPane.appendChild(meta);
+
+      card.append(metaPane, this.filesView.rootEl);
+      this.bodyEl.replaceChildren(card);
     }
-    addRow("父提交", parentsWrap);
-    card.appendChild(meta);
 
-    // 变更文件区：诚实反映 SDK 1.9 边界（尚无按提交列文件的接口），不造假数据
-    const filesBox = el("div", "commit-files-box");
-    const filesHead = el("div", "commit-files-head");
-    filesHead.append(el("span", "commit-files-title", "变更文件"), el("span", "commit-files-note", "还看不到"));
-    const filesDesc = el(
-      "p",
-      "commit-files-desc",
-      "这一版还列不出这次提交改了哪些文件，后面的版本会补上，并且点一下就能在预览里看。",
-    );
-    filesBox.append(filesHead, filesDesc);
-    card.appendChild(filesBox);
+    this.filesView.render({ state: filesState, commitKind: kind, activePath: activeFilePath, preserveScroll: false });
+  }
 
-    this.bodyEl.replaceChildren(card);
+  renderStash(
+    stash: WorkspaceStash,
+    filesState: CommitFilesState,
+    activeFilePath: string | null = null,
+  ): void {
+    const key = `stash:${stash.ref}:${stash.oid}`;
+    this.activeDetailOid = stash.oid;
+    this.activeDetailKind = "stash";
+    this.bodyEl.classList.add("is-detail-mode");
+
+    if (this.renderedKey !== key) {
+      this.renderedKey = key;
+      this.headInfoEl.replaceChildren(
+        icon("archive", "ic-xs"),
+        el("span", "inspector-title mono", stash.ref),
+        el("span", "inspector-sub", formatRelativeTime(stash.time)),
+      );
+      this.headInfoEl.title = `${stash.ref} (${stash.oid})`;
+
+      const card = el("div", "commit-detail is-swap");
+      const metaPane = el("div", "commit-meta-pane");
+      const subjectEl = el("h3", "commit-detail-subject", stash.subject || stash.ref);
+      subjectEl.title = stash.subject || stash.ref;
+      metaPane.appendChild(subjectEl);
+
+      const meta = el("dl", "commit-detail-grid");
+      meta.append(
+        el("dt", "", "引用"), el("dd", "mono", stash.ref),
+        el("dt", "", "哈希"), el("dd", "mono is-oid", stash.oid),
+        el("dt", "", "时间"), el("dd", "", new Date(stash.time * 1000).toLocaleString()),
+      );
+      metaPane.appendChild(meta);
+      card.append(metaPane, this.filesView.rootEl);
+      this.bodyEl.replaceChildren(card);
+    }
+
+    this.filesView.render({ state: filesState, commitKind: "stash", activePath: activeFilePath, preserveScroll: false });
+  }
+
+  renderWorktreeUnavailable(wt: WorkspaceWorktree, branch: BranchSummary, repo: WorkspaceRepo | null): void {
+    this.renderedKey = null;
+    this.activeDetailOid = null;
+    this.bodyEl.classList.remove("is-detail-mode");
+    this.renderBranchHeader(branch, repo);
+    this.bodyEl.replaceChildren(buildStateView({
+      iconName: "layers",
+      tone: "warn",
+      title: `工作树 ${wt.name} 暂无可查看的历史`,
+      desc: wt.bare
+        ? "这是一个裸仓库工作树，没有关联检出分支或 HEAD 提交。"
+        : "该工作树没有关联分支或有效提交号，无法读取提交历史。",
+    }));
   }
 
   renderCommitMissing(oid: string, isSubdir: boolean, branch: BranchSummary, repo: WorkspaceRepo | null): void {
+    this.renderedKey = null;
+    this.activeDetailOid = null;
+    this.bodyEl.classList.remove("is-detail-mode");
     this.renderBranchHeader(branch, repo);
     this.bodyEl.replaceChildren(buildStateView({
       iconName: "git-commit",
       tone: "warn",
-      title: isSubdir ? "子目录项目无法查看整仓提交" : "当前分支历史中未找到该提交",
+      title: isSubdir ? "子目录项目无法查看整仓提交" : "未在当前历史中找到该提交",
       desc: isSubdir
         ? "项目位于 Git 仓库子目录中，按边界不读取整仓提交历史。"
         : "该提交可能位于其他分支、更早的历史中或已被清理。",
@@ -154,6 +272,7 @@ export class GitInspectorView {
 
   private renderBranchHeader(branch: BranchSummary, repo: WorkspaceRepo | null): void {
     this.headInfoEl.replaceChildren();
+    this.headInfoEl.title = branch.oid ? `HEAD ${branch.oid}` : "当前分支";
     const pill = el("span", "branch-pill mono");
     pill.title = branch.oid ? `HEAD ${branch.oid}` : "当前分支";
     pill.append(icon("git-branch", "ic-xs"), el("span", "", branch.label));

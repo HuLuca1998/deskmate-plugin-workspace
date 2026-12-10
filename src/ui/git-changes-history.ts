@@ -3,11 +3,12 @@
  * - ChangesListView：虚拟化未提交改动列表，分组头显示真实计数（formatCount），点文件经 ctx.open 在预览视图看 Diff；
  * - HistoryListView：虚拟化提交历史列表，底部支持分页「加载更早」，点提交在右栏展示详情。
  */
+import { shouldAutoLoadMore } from "../core/branch-history.ts";
 import { baseName, formatCount, formatRelativeTime, parentDir, shortOid } from "../core/format.ts";
 import type { ChangeItem, ClassifiedGitStatus } from "../core/git-status.ts";
 import type { SelectedDiffTarget } from "../core/git-view.ts";
 import type { WorkspaceCommit } from "../sdk/deskmate.ts";
-import { el, icon, iconButton } from "./icons.ts";
+import { el, icon, iconButton, type IconName } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 import { VirtualList } from "./virtual-list.ts";
 
@@ -120,27 +121,63 @@ export class ChangesListView {
   }
 }
 
+export interface HistoryBranchBanner {
+  icon: IconName;
+  label: string;
+  title: string;
+  isForeign: boolean;
+  compareText?: string;
+  compareTitle?: string;
+  loading?: boolean;
+}
+
 export class HistoryListView {
-  readonly rootEl = el("div", "git-vlist history-vlist");
+  readonly rootEl = el("div", "history-pane");
+  private readonly narrowBannerEl = el("div", "history-narrow-banner");
+  private readonly listEl = el("div", "git-vlist history-vlist");
   private vlist: VirtualList<HistoryListEntry> | null = null;
   private selectedOid: string | null = null;
+  private hasCompare = false;
+  private uniqueOids: ReadonlySet<string> = new Set();
+  private hasMore = false;
+  private loadingMore = false;
+  private hasError = false;
   private readonly onSelectCommit: (commit: WorkspaceCommit) => void;
   private readonly onLoadMore: () => void;
   private readonly onScroll: (top: number) => void;
+  private readonly onReturnCurrent: () => void;
 
   constructor(
     onSelectCommit: (commit: WorkspaceCommit) => void,
     onLoadMore: () => void,
     onScroll: (top: number) => void,
+    onReturnCurrent: () => void,
   ) {
     this.onSelectCommit = onSelectCommit;
     this.onLoadMore = onLoadMore;
     this.onScroll = onScroll;
-    this.rootEl.addEventListener("scroll", () => this.onScroll(this.rootEl.scrollTop), { passive: true });
+    this.onReturnCurrent = onReturnCurrent;
+    this.narrowBannerEl.hidden = true;
+    this.rootEl.append(this.narrowBannerEl, this.listEl);
+    this.listEl.addEventListener("scroll", () => {
+      this.onScroll(this.listEl.scrollTop);
+      if (
+        shouldAutoLoadMore({
+          scrollTop: this.listEl.scrollTop,
+          clientHeight: this.listEl.clientHeight,
+          scrollHeight: this.listEl.scrollHeight,
+          hasMore: this.hasMore,
+          loading: this.loadingMore,
+          hasError: this.hasError,
+        })
+      ) {
+        this.onLoadMore();
+      }
+    }, { passive: true });
   }
 
-  get scrollTop(): number { return this.rootEl.scrollTop; }
-  setScrollTop(top: number): void { this.rootEl.scrollTop = Math.max(0, top); }
+  get scrollTop(): number { return this.listEl.scrollTop; }
+  setScrollTop(top: number): void { this.listEl.scrollTop = Math.max(0, top); }
 
   update(opts: {
     isSubdir: boolean;
@@ -148,13 +185,24 @@ export class HistoryListView {
     selectedOid: string | null;
     hasMore: boolean;
     loadingMore: boolean;
+    banner?: HistoryBranchBanner;
+    hasCompare?: boolean;
+    uniqueOids?: ReadonlySet<string>;
     error?: string;
     preserveScroll?: boolean;
   }): void {
     this.selectedOid = opts.selectedOid;
+    this.hasCompare = Boolean(opts.hasCompare);
+    this.uniqueOids = opts.uniqueOids ?? new Set();
+    this.hasMore = opts.hasMore;
+    this.loadingMore = opts.loadingMore;
+    this.hasError = Boolean(opts.error);
+    this.renderNarrowBanner(opts.banner);
+    this.listEl.classList.toggle("is-switching", Boolean(opts.banner?.loading));
+
     if (opts.isSubdir) {
       this.disposeVList();
-      this.rootEl.replaceChildren(buildStateView({
+      this.listEl.replaceChildren(buildStateView({
         iconName: "git-commit", tone: "warn", title: "子目录项目不展示整仓提交历史",
         desc: "当前项目位于 Git 仓库子目录中，仅展示此目录的改动与 Diff。",
       }));
@@ -162,9 +210,9 @@ export class HistoryListView {
     }
     if (opts.commits.length === 0) {
       this.disposeVList();
-      this.rootEl.replaceChildren(opts.error
+      this.listEl.replaceChildren(opts.error
         ? buildStateView({ iconName: "alert", tone: "danger", title: "读取提交历史失败", desc: opts.error })
-        : buildStateView({ iconName: "git-commit", title: "暂无提交历史", desc: "当前分支还没有提交记录。" }));
+        : buildStateView({ iconName: "git-commit", title: "暂无提交历史", desc: "该分支目前还没有提交记录。" }));
       return;
     }
     const entries: HistoryListEntry[] = opts.commits.map((commit) => ({ kind: "commit", commit }));
@@ -176,9 +224,9 @@ export class HistoryListView {
       ...(opts.error ? { error: opts.error } : {}),
     });
     if (!this.vlist) {
-      this.rootEl.replaceChildren();
+      this.listEl.replaceChildren();
       this.vlist = new VirtualList<HistoryListEntry>({
-        container: this.rootEl,
+        container: this.listEl,
         rowHeight: COMMIT_ROW_HEIGHT,
         overscan: 6,
         renderRow: (e) => this.renderRow(e),
@@ -186,6 +234,34 @@ export class HistoryListView {
       });
     }
     this.vlist.setItems(entries, opts.preserveScroll ?? true);
+  }
+
+  private renderNarrowBanner(banner?: HistoryBranchBanner): void {
+    if (!banner) {
+      this.narrowBannerEl.hidden = true;
+      return;
+    }
+    this.narrowBannerEl.hidden = false;
+    this.narrowBannerEl.classList.toggle("is-foreign", banner.isForeign);
+    const chip = el("span", `history-branch-pill mono${banner.isForeign ? " is-foreign" : ""}`);
+    chip.title = banner.title;
+    chip.append(icon(banner.icon, "ic-xs"), el("span", "", banner.label));
+    const nodes: HTMLElement[] = [chip];
+    if (banner.compareText) {
+      const cmp = el("span", "history-cmp-pill mono", banner.compareText);
+      if (banner.compareTitle) cmp.title = banner.compareTitle;
+      nodes.push(cmp);
+    }
+    if (banner.isForeign) {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "return-current-btn";
+      back.title = "回到当前检出分支的提交历史";
+      back.append(icon("corner-up-left", "ic-xs"), el("span", "", "回当前"));
+      back.addEventListener("click", () => this.onReturnCurrent());
+      nodes.push(back);
+    }
+    this.narrowBannerEl.replaceChildren(...nodes);
   }
 
   setSelectedOid(oid: string | null): void {
@@ -216,12 +292,18 @@ export class HistoryListView {
       return pager;
     }
     const c = entry.commit;
+    const isUnique = this.hasCompare && this.uniqueOids.has(c.oid);
+    const isShared = this.hasCompare && !isUnique;
     const row = document.createElement("button");
     row.type = "button";
-    row.className = `commit-row${this.selectedOid === c.oid ? " is-active" : ""}`;
-    row.title = `${c.oid}\n${c.subject}`;
+    row.className = `commit-row${this.selectedOid === c.oid ? " is-active" : ""}${isUnique ? " is-unique" : ""}${isShared ? " is-shared" : ""}`;
+    row.title = `${c.oid}\n${c.subject}${isUnique ? "\n（仅此分支独有的提交）" : ""}`;
     const dotWrap = el("span", "commit-dot-col");
-    dotWrap.appendChild(c.parents.length > 1 ? icon("git-merge", "ic-xs commit-merge-ic") : el("span", "commit-dot"));
+    if (c.parents.length > 1) {
+      dotWrap.appendChild(icon("git-merge", `ic-xs commit-merge-ic${isUnique ? " is-unique" : ""}`));
+    } else {
+      dotWrap.appendChild(el("span", `commit-dot${isUnique ? " is-unique" : isShared ? " is-shared" : ""}`));
+    }
     const main = el("span", "commit-main");
     const sub = el("span", "commit-sub");
     sub.append(

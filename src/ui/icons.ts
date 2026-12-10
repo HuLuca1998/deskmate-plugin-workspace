@@ -36,6 +36,7 @@ const PATHS = {
   more: ["M3.5 8a.8.8 0 1 0 0 .01", "M8 8a.8.8 0 1 0 0 .01", "M12.5 8a.8.8 0 1 0 0 .01"],
   check: ["M3.5 8.2L6.6 11.3L12.5 4.8"],
   clock: ["M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z", "M8 5v3.2l2.2 1.4"],
+  "corner-up-left": ["M6.5 4.2L3 7.7l3.5 3.5", "M3.2 7.7h6.6a3.2 3.2 0 0 1 3.2 3.2V12.5"],
 } as const;
 
 export type IconName = keyof typeof PATHS;
