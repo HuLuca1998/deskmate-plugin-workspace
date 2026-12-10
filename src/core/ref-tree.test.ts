@@ -112,6 +112,30 @@ describe("Git 引用树（共用 tree.ts 路径前缀树与单孩子合并）", 
     assert.equal(formatAheadBehind(0, 2), "↓2 ↑0");
   });
 
+  it("viewingRowId 独立标记正在看的分支与折叠父目录，与当前检出态互不混淆", () => {
+    const refs: WorkspaceRef[] = [
+      mkRef("main", { current: true }),
+      mkRef("feat/alpha/one"),
+      mkRef("origin/release/v1", { remote: true }),
+    ];
+    const expanded = new Set<string>([SECTION_IDS.local, SECTION_IDS.remote]);
+    const flat = flattenRefTree({
+      refs,
+      worktrees: [],
+      stashes: [],
+      expanded,
+      viewingRowId: "remote:ref:origin/release/v1",
+    });
+    const mainRow = flat.rows.find((r) => r.kind === "branch" && r.fullName === "main");
+    const remoteFolder = flat.rows.find((r) => r.kind === "folder" && r.section === "remote");
+    assert.ok(mainRow && mainRow.kind === "branch");
+    assert.equal(mainRow.ref.current, true);
+    assert.equal(mainRow.viewing, false);
+    assert.ok(remoteFolder && remoteFolder.kind === "folder");
+    assert.equal(remoteFolder.hasCurrent, false);
+    assert.equal(remoteFolder.hasViewing, true);
+  });
+
   it("2000 条分支构造与扁平化性能达标（< 50ms）", () => {
     const refs: WorkspaceRef[] = [mkRef("main", { current: true })];
     for (let i = 0; i < 1999; i++) {

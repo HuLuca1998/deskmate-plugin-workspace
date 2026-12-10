@@ -78,6 +78,45 @@ export function splitFileNameForEllipsis(name: string): { head: string; tail: st
   return { head: name.slice(0, name.length - 4), tail: name.slice(-4) };
 }
 
+/**
+ * 把完整相对路径拆成「可缩略前半段 + 固定后缀/文件名」供 CSS 实现路径中间截断：
+ * - 带目录的路径优先缩略目录中段、保留 `/文件名`（文件名本身过长时保留后缀）；
+ * - 无目录的根文件复用 splitFileNameForEllipsis。
+ */
+export function splitPathForMiddleEllipsis(rawPath: string): { head: string; tail: string } {
+  const clean = normalizeRelPath(rawPath);
+  const slash = clean.lastIndexOf("/");
+  if (slash < 0) return splitFileNameForEllipsis(clean);
+  const dir = clean.slice(0, slash);
+  const file = clean.slice(slash + 1);
+  if (file.length <= 24) {
+    return { head: dir, tail: `/${file}` };
+  }
+  const fn = splitFileNameForEllipsis(file);
+  return { head: `${dir}/${fn.head}`, tail: fn.tail };
+}
+
+export interface RenameDisplayParts {
+  /** 同目录改名时的公共目录前缀（不含尾部 `/`）；跨目录为空串 */
+  prefix: string;
+  oldPart: string;
+  newPart: string;
+  full: string;
+}
+
+/** 格式化改名文件为「旧 → 新」结构；同目录时提取公共目录前缀减少重复。 */
+export function formatRenamePaths(origPath: string, path: string): RenameDisplayParts {
+  const oldClean = normalizeRelPath(origPath);
+  const newClean = normalizeRelPath(path);
+  const full = `${oldClean} → ${newClean}`;
+  const oldDir = parentDir(oldClean);
+  const newDir = parentDir(newClean);
+  if (oldDir && oldDir === newDir) {
+    return { prefix: oldDir, oldPart: baseName(oldClean), newPart: baseName(newClean), full };
+  }
+  return { prefix: "", oldPart: oldClean, newPart: newClean, full };
+}
+
 export interface BreadcrumbSegment {
   name: string;
   /** 本段代表的完整相对路径 */

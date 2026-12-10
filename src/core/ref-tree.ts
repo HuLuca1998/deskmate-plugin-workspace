@@ -35,6 +35,7 @@ export type RefTreeRow =
       expanded: boolean;
       compactIds: string[];
       hasCurrent: boolean;
+      hasViewing: boolean;
     }
   | {
       kind: "branch";
@@ -45,6 +46,7 @@ export type RefTreeRow =
       depth: number;
       ref: WorkspaceRef;
       abLabel?: string;
+      viewing: boolean;
     }
   | {
       kind: "worktree";
@@ -54,6 +56,7 @@ export type RefTreeRow =
       depth: 1;
       worktree: WorkspaceWorktree;
       flags: string[];
+      viewing: boolean;
     }
   | {
       kind: "stash";
@@ -62,6 +65,7 @@ export type RefTreeRow =
       subLabel: string;
       depth: 1;
       stash: WorkspaceStash;
+      viewing: boolean;
     }
   | {
       kind: "notice";
@@ -76,6 +80,7 @@ export interface RefTreeInput {
   worktrees: readonly WorkspaceWorktree[];
   stashes: readonly WorkspaceStash[];
   expanded: ReadonlySet<string>;
+  viewingRowId?: string | null;
   filter?: string;
   refsError?: string;
   wtError?: string;
@@ -148,6 +153,13 @@ function subtreeHasCurrent(node: PathTrieNode<WorkspaceRef>): boolean {
   return false;
 }
 
+function subtreeHasViewing(node: PathTrieNode<WorkspaceRef>, section: "local" | "remote", viewingRowId: string | null): boolean {
+  if (!viewingRowId) return false;
+  if (node.leaves.some((r) => `${section}:ref:${r.name}` === viewingRowId)) return true;
+  for (const ch of node.children.values()) if (subtreeHasViewing(ch, section, viewingRowId)) return true;
+  return false;
+}
+
 /**
  * 把分支、工作树、Stash 扁平化为虚拟列表行，并统计真实条数与筛选命中数。
  * 远程分支按远程名（如 `origin`）作为第一级目录，再按 `/` 继续分层。
@@ -155,6 +167,7 @@ function subtreeHasCurrent(node: PathTrieNode<WorkspaceRef>): boolean {
 export function flattenRefTree(input: RefTreeInput): FlattenedRefTree {
   const query = input.filter?.trim().toLowerCase() ?? "";
   const filtering = query.length > 0;
+  const viewingRowId = input.viewingRowId ?? null;
   const { local, remote } = partitionRefs(input.refs);
 
   const matchRef = (r: WorkspaceRef) =>
@@ -223,6 +236,7 @@ export function flattenRefTree(input: RefTreeInput): FlattenedRefTree {
           expanded: isOpen,
           compactIds: compacted.compactIds,
           hasCurrent: subtreeHasCurrent(end),
+          hasViewing: subtreeHasViewing(end, section, viewingRowId),
         });
         if (isOpen) emitNode(end, depth + 1);
       }
@@ -232,15 +246,17 @@ export function flattenRefTree(input: RefTreeInput): FlattenedRefTree {
         const parts = ref.name.split("/");
         const leafLabel = parts[parts.length - 1] ?? ref.name;
         const abLabel = ref.upstream ? formatAheadBehind(ref.ahead, ref.behind) : "";
+        const rowId = `${section}:ref:${ref.name}`;
         rows.push({
           kind: "branch",
-          id: `${section}:ref:${ref.name}`,
+          id: rowId,
           section,
           label: leafLabel,
           fullName: ref.name,
           depth,
           ref,
           ...(abLabel ? { abLabel } : {}),
+          viewing: rowId === viewingRowId,
         });
       }
     };
@@ -264,7 +280,17 @@ export function flattenRefTree(input: RefTreeInput): FlattenedRefTree {
       else if (filteredWt.length === 0) rows.push({ kind: "notice", id: `${secId}:empty`, label: "暂无工作树", depth: 1 });
       else for (const wt of filteredWt) {
         const summary = formatWorktreeSummary(wt);
-        rows.push({ kind: "worktree", id: `wt:${wt.name}:${wt.head ?? ""}`, label: summary.title, subLabel: wt.name, depth: 1, worktree: wt, flags: summary.flags });
+        const rowId = `wt:${wt.name}:${wt.head ?? ""}`;
+        rows.push({
+          kind: "worktree",
+          id: rowId,
+          label: summary.title,
+          subLabel: wt.name,
+          depth: 1,
+          worktree: wt,
+          flags: summary.flags,
+          viewing: rowId === viewingRowId,
+        });
       }
     }
   }
@@ -282,7 +308,16 @@ export function flattenRefTree(input: RefTreeInput): FlattenedRefTree {
       if (input.stashError) rows.push({ kind: "notice", id: `${secId}:err`, label: `读取失败：${input.stashError}`, depth: 1, tone: "danger" });
       else if (filteredSt.length === 0) rows.push({ kind: "notice", id: `${secId}:empty`, label: "暂无 Stash 记录", depth: 1 });
       else for (const st of filteredSt) {
-        rows.push({ kind: "stash", id: `stash:${st.ref}:${st.oid}`, label: st.ref, subLabel: st.subject, depth: 1, stash: st });
+        const rowId = `stash:${st.ref}:${st.oid}`;
+        rows.push({
+          kind: "stash",
+          id: rowId,
+          label: st.ref,
+          subLabel: st.subject,
+          depth: 1,
+          stash: st,
+          viewing: rowId === viewingRowId,
+        });
       }
     }
   }

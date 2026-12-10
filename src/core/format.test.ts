@@ -6,8 +6,10 @@ import {
   formatBytes,
   formatCount,
   formatRelativeTime,
+  formatRenamePaths,
   isPreviewImage,
   splitFileNameForEllipsis,
+  splitPathForMiddleEllipsis,
 } from "./format.ts";
 import { readSettings } from "./settings.ts";
 
@@ -35,6 +37,31 @@ describe("format 与 settings 工具函数", () => {
     assert.deepEqual(splitFileNameForEllipsis("DockerfileProductionRelease"), {
       head: "DockerfileProductionRel",
       tail: "ease",
+    });
+  });
+
+  it("splitPathForMiddleEllipsis 与 formatRenamePaths 正确支持路径中间截断与改名展示", () => {
+    assert.deepEqual(splitPathForMiddleEllipsis("server/src/plugins/sdk-types.ts"), {
+      head: "server/src/plugins",
+      tail: "/sdk-types.ts",
+    });
+    assert.deepEqual(splitPathForMiddleEllipsis("src/very-long-service-controller-handler.test.ts"), {
+      head: "src/very-long-service-controller-handler",
+      tail: ".test.ts",
+    });
+    assert.deepEqual(splitPathForMiddleEllipsis("README.md"), { head: "README.md", tail: "" });
+
+    assert.deepEqual(formatRenamePaths("src/ui/old-name.ts", "src/ui/new-name.ts"), {
+      prefix: "src/ui",
+      oldPart: "old-name.ts",
+      newPart: "new-name.ts",
+      full: "src/ui/old-name.ts → src/ui/new-name.ts",
+    });
+    assert.deepEqual(formatRenamePaths("old/a.ts", "new/b.ts"), {
+      prefix: "",
+      oldPart: "old/a.ts",
+      newPart: "new/b.ts",
+      full: "old/a.ts → new/b.ts",
     });
   });
 

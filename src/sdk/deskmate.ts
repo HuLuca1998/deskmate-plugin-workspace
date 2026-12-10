@@ -1,5 +1,5 @@
 /**
- * Deskmate 插件接口 1.9.0 类型定义与连接桥。
+ * Deskmate 插件接口 1.10.0 类型定义与连接桥（向后兼容 1.9 宿主）。
  * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
  */
 
@@ -139,22 +139,26 @@ export interface WorkspaceApi {
 export interface WorkspaceGitApi {
   repo(project: string): Promise<WorkspaceRepo>;
   status(project: string): Promise<WorkspaceStatus>;
-  log(project: string, opts?: { limit?: number; skip?: number }): Promise<WorkspaceCommit[]>;
+  /** 分页读取提交历史；ref 给分支名或提交号就看它的（插件接口 1.10），不给是当前分支。 */
+  log(project: string, opts?: { limit?: number; skip?: number; ref?: string }): Promise<WorkspaceCommit[]>;
+  /** 某次提交改了哪些文件、各增删多少行（插件接口 1.10）；commit 是 7 到 40 位小写十六进制。 */
+  commitFiles?(project: string, opts: { commit: string }): Promise<WorkspaceNumstat[]>;
   refs(project: string): Promise<WorkspaceRef[]>;
   worktrees(project: string): Promise<WorkspaceWorktree[]>;
   stashes(project: string): Promise<WorkspaceStash[]>;
   numstat(project: string, opts?: { staged?: boolean }): Promise<WorkspaceNumstat[]>;
+  /** 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动（插件接口 1.10）。 */
   diff(
     project: string,
     path: string,
-    opts?: { staged?: boolean },
+    opts?: { staged?: boolean; commit?: string },
   ): Promise<{ patch: string; truncated: boolean }>;
 }
 
-/** 「打开」的目标（插件接口 1.8）：路径是项目内相对路径 */
+/** 「打开」的目标（插件接口 1.8 / 1.10）：路径是项目内相对路径 */
 export type OpenTarget =
   | { kind: "file"; project: string; path: string; line?: number }
-  | { kind: "gitDiff"; project: string; path: string }
+  | { kind: "gitDiff"; project: string; path: string; commit?: string }
   | { kind: "commit"; project: string; oid: string }
   | { kind: "branch"; project: string; name: string };
 
