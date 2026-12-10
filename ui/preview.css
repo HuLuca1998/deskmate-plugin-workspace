@@ -61,14 +61,47 @@
 .crumb-ellipsis { padding: 2px 4px; }
 .crumb-commit-pill {
   margin-left: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 10px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--primary-soft);
+  border: 1px solid var(--primary-ring);
   color: var(--primary);
   flex-shrink: 0;
 }
+
+/* 提交内 Diff 模式顶栏一键回到当前文件按钮 */
+.back-working-btn {
+  appearance: none;
+  height: 22px;
+  padding: 0 7px;
+  margin-right: 2px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: transform var(--m-fast) var(--m-ease);
+}
+.back-working-btn:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary-ring);
+}
+.back-working-btn:active { transform: scale(0.95); }
+.back-working-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 /* 紧凑两段切换（内容 / 改动、渲染 / 源码） */
 .seg-pill {

@@ -1,11 +1,13 @@
 /**
  * 预览会话视图入口（preview.html）：
- * - 接收对话/树/Git 经 ctx.open 送来的 file 与 gitDiff 目标；
- * - 顶栏：面包屑（点目录广播 reveal-dir 在树里定位）+ 「内容 / 改动」、Markdown「渲染 / 源码」、跟随（含暂停恢复提示）、自动换行/刷新（窄屏收进更多）；
- * - 切文件时向同对话广播 active-file，并按「对话 + 视图」在 ctx.data 记住最近文件、当前文件与滚动位置（LRU 50）。
+ * - 接收对话/树/Git 经 ctx.open 送来的 file 与 gitDiff（含工作区 Diff 与提交内 Diff）目标；
+ * - 顶栏：面包屑（含提交号胶囊与一键「回当前」按钮）+ 「内容 / 改动」、Markdown「渲染 / 源码」、跟随、自动换行/刷新；
+ * - 切文件时向同对话广播 active-file，并按「对话 + 视图」在 ctx.data 记住状态（LRU 50）。
  */
+import { supportsGit110 } from "../core/api-version.ts";
+import { isValidCommitOid } from "../core/branch-history.ts";
 import { clampPopoverLeft } from "../core/files-state.ts";
-import { normalizeRelPath } from "../core/format.ts";
+import { normalizeRelPath, shortOid } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import {
@@ -25,6 +27,7 @@ import { loadPreview, PreviewStageView, type LoadedPreview, type MarkdownViewMod
 
 const NARROW_BAR_WIDTH = 420;
 const ctx: PluginContext = await connect();
+const canUseCommitDiff = supportsGit110(ctx);
 
 let settings: WorkspaceSettings = readSettings(ctx.settings.get());
 let gitStatus: ClassifiedGitStatus = classifyGitStatus(null);
@@ -44,17 +47,27 @@ let morePopover: HTMLElement | null = null;
 const app = el("div", "app-shell preview-shell");
 const topbar = el("header", "view-bar preview-bar");
 const topActions = el("div", "view-bar-actions");
-const overlayStage = el("div", "overlay-stage");
-overlayStage.hidden = true;
+const overlayStage = Object.assign(el("div", "overlay-stage"), { hidden: true });
 
 const makeSeg = (label: string, ...btns: HTMLButtonElement[]) => {
-  const g = el("div", "seg-pill");
+  const g = Object.assign(el("div", "seg-pill"), { hidden: true });
   g.setAttribute("role", "group");
   g.setAttribute("aria-label", label);
-  g.hidden = true;
   g.append(...btns);
   return g;
 };
+const setBtnActive = (btn: HTMLButtonElement, active: boolean) => {
+  btn.classList.toggle("is-active", active);
+  btn.setAttribute("aria-pressed", String(active));
+};
+
+const backWorkingBtn = Object.assign(el("button", "back-working-btn"), { type: "button", hidden: true });
+backWorkingBtn.append(icon("corner-up-left", "ic-xs"), el("span", "", "回当前"));
+backWorkingBtn.addEventListener("click", () => {
+  if (!currentFilePath) return;
+  onUserInteract();
+  void openFile(currentFilePath, { preserveScroll: false, tab: "content", source: "user" });
+});
 
 const contentTabBtn = iconButton("file-code", "查看文件内容", () => setTab("content"), "seg-pill-btn");
 const diffTabBtn = iconButton("git-diff", "查看此文件对 HEAD 的改动", () => setTab("diff"), "seg-pill-btn");
@@ -65,9 +78,7 @@ const mdRenderBtn = iconButton("book-open", "Markdown 渲染预览", () => setMd
 const mdSourceBtn = iconButton("code", "查看 Markdown 源码", () => setMdMode("source"), "seg-pill-btn");
 const mdSeg = makeSeg("Markdown 视图模式", mdRenderBtn, mdSourceBtn);
 
-const followBtn = document.createElement("button");
-followBtn.type = "button";
-followBtn.className = "ibtn follow-btn";
+const followBtn = Object.assign(el("button", "ibtn follow-btn"), { type: "button" });
 followBtn.addEventListener("click", () => {
   const { next, persistEnabled } = toggleFollowState(followState);
   followState = next;
@@ -76,10 +87,13 @@ followBtn.addEventListener("click", () => {
 });
 
 const wrapBtn = iconButton("wrap", "切换代码自动换行", () => toggleWordWrap());
-const refreshBtn = iconButton("refresh", "刷新当前文件与改动", () => {
-  if (currentFilePath) void openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
+const refreshCurrent = () => {
+  if (!currentFilePath) return;
+  if (activeTab === "commit-file" && currentCommitOid) void openCommitDiff(currentFilePath, currentCommitOid);
+  else void openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
   void host.requestGitStatus(0, 0);
-});
+};
+const refreshBtn = iconButton("refresh", "刷新当前文件与改动", refreshCurrent);
 const moreBtn = iconButton("more", "更多预览选项", (ev) => {
   ev.stopPropagation();
   if (morePopover) closeMoreMenu();
@@ -93,12 +107,10 @@ const onUserInteract = () => {
 
 const crumbs = new PreviewBreadcrumbs({
   onLocateDir: (dirPath) => {
-    if (!host.session) return;
-    void ctx.broadcast(REVEAL_DIR_TOPIC, { session: host.session, project: host.project, path: dirPath }).catch(() => {});
+    if (host.session) void ctx.broadcast(REVEAL_DIR_TOPIC, { session: host.session, project: host.project, path: dirPath }).catch(() => {});
   },
   onLocateFile: (filePath) => {
-    if (!host.session) return;
-    void ctx.broadcast(ACTIVE_FILE_TOPIC, { session: host.session, project: host.project, path: filePath, source: "user" }).catch(() => {});
+    if (host.session) void ctx.broadcast(ACTIVE_FILE_TOPIC, { session: host.session, project: host.project, path: filePath, source: "user" }).catch(() => {});
   },
 });
 
@@ -123,14 +135,11 @@ const host = new SessionViewHost({
   pendingHint: (ev) => (ev.target.kind === "file" || ev.target.kind === "gitDiff" ? ev.target.path : undefined),
   onModeChange: (m) => {
     const ok = m === "ready";
-    topbar.hidden = !ok;
-    stageView.rootEl.hidden = !ok;
-    overlayStage.hidden = ok;
+    topbar.hidden = !ok; stageView.rootEl.hidden = !ok; overlayStage.hidden = ok;
     if (m === "loading") renderPreviewSkeleton();
     syncToolbar();
   },
   loadView: async (projectId, _keepSelection, token) => {
-    // 校验本项目是否已授权：探测根目录 stat/list（最小开销）
     try {
       await ctx.workspace.stat(projectId, ["."]);
       if (host.isStale(token)) return "other";
@@ -140,22 +149,27 @@ const host = new SessionViewHost({
         return "unauthorized";
       }
     }
-    // 错峰拉取 git status（130ms），若同会话 Git 或树已拉完并广播则跳过
     void host.requestGitStatus(130);
     return "ready";
   },
   onDefaultAfterLoad: async (_projectId, keepSelection) => {
     if (keepSelection && currentFilePath) {
-      await openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
+      if (activeTab === "commit-file" && currentCommitOid) await openCommitDiff(currentFilePath, currentCommitOid);
+      else await openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
       return;
     }
     if (restoredState?.filePath) {
-      mdMode = restoredState.mdMode;
-      const savedScroll = restoredState.scrollTop;
-      const targetTab = restoredState.tab;
       const savedPath = restoredState.filePath;
-      restoredState = undefined;
-      await openFile(savedPath, { preserveScroll: true, savedScrollTop: savedScroll, tab: targetTab });
+      const saved = restoredState; restoredState = undefined;
+      mdMode = saved.mdMode;
+      if (saved.tab === "commit-file" && saved.commitOid && canUseCommitDiff) {
+        await openCommitDiff(savedPath, saved.commitOid);
+      } else {
+        await openFile(savedPath, {
+          preserveScroll: true, savedScrollTop: saved.scrollTop,
+          tab: saved.tab === "diff" ? "diff" : "content",
+        });
+      }
       return;
     }
     renderEmpty();
@@ -163,15 +177,15 @@ const host = new SessionViewHost({
   onExecuteOpen: async (ev) => {
     if (ev.target.kind === "file") {
       await openFile(ev.target.path, {
-        preserveScroll: false,
-        ...(ev.target.line ? { line: ev.target.line } : {}),
-        source: ev.source,
-        tab: "content",
+        preserveScroll: false, ...(ev.target.line ? { line: ev.target.line } : {}), source: ev.source, tab: "content",
       });
     } else if (ev.target.kind === "gitDiff") {
-      // 确保拿到最新 git status 以便立刻渲染该文件的改动
-      await host.requestGitStatus(0, 200);
-      await openFile(ev.target.path, { preserveScroll: false, source: ev.source, tab: "diff" });
+      if (ev.target.commit) {
+        await openCommitDiff(ev.target.path, ev.target.commit, ev.source);
+      } else {
+        await host.requestGitStatus(0, 200);
+        await openFile(ev.target.path, { preserveScroll: false, source: ev.source, tab: "diff" });
+      }
     }
   },
   onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
@@ -188,6 +202,7 @@ const host = new SessionViewHost({
     const selection = currentSelectionText();
     return {
       ...(currentFilePath ? { path: currentFilePath } : {}),
+      ...(activeTab === "commit-file" && currentCommitOid ? { commitOid: currentCommitOid } : {}),
       ...(lines ? { lines } : {}),
       ...(selection ? { selection } : {}),
     };
@@ -200,7 +215,8 @@ function persistState(): void {
   if (!host.session || host.mode !== "ready") return;
   stateBucket.save({
     ...(currentFilePath ? { filePath: currentFilePath } : {}),
-    tab: activeTab === "diff" ? "diff" : "content",
+    tab: activeTab,
+    ...(activeTab === "commit-file" && currentCommitOid ? { commitOid: currentCommitOid } : {}),
     mdMode,
     scrollTop: Math.round(stageView.getScrollTop()),
     recentFiles,
@@ -218,30 +234,26 @@ function renderPreviewSkeleton(): void {
 function broadcastActiveFile(source?: OpenEvent["source"]): void {
   if (!host.session || !host.project) return;
   void ctx.broadcast(ACTIVE_FILE_TOPIC, {
-    session: host.session,
-    project: host.project,
-    path: currentFilePath,
-    ...(source ? { source } : {}),
+    session: host.session, project: host.project, path: currentFilePath, ...(source ? { source } : {}),
   }).catch(() => {});
 }
 
 function renderEmpty(): void {
-  currentLoaded = null;
-  currentFilePath = null;
-  currentCommitOid = null;
-  activeTab = "content";
-  crumbs.render("");
-  syncToolbar();
+  currentLoaded = null; currentFilePath = null; currentCommitOid = null; activeTab = "content";
+  crumbs.render(""); syncToolbar();
   stageView.renderEmpty(recentFiles, (path) => {
     onUserInteract();
     void openFile(path, { preserveScroll: false, source: "user", tab: "content" });
   });
-  broadcastActiveFile();
-  host.pushViewNow();
+  broadcastActiveFile(); host.pushViewNow();
 }
 
 function setTab(next: PreviewTab): void {
   if (activeTab === next || !currentFilePath) return;
+  if (activeTab === "commit-file" && next !== "commit-file" && !currentLoaded) {
+    void openFile(currentFilePath, { preserveScroll: false, tab: next, source: "user" });
+    return;
+  }
   activeTab = next;
   if (next !== "commit-file") currentCommitOid = null;
   crumbs.render(currentFilePath, currentCommitOid);
@@ -253,18 +265,13 @@ function setTab(next: PreviewTab): void {
 
 function setMdMode(next: MarkdownViewMode): void {
   if (mdMode === next) return;
-  mdMode = next;
-  syncToolbar();
-  renderCurrent(false, true);
-  persistState();
-  host.pushViewNow();
+  mdMode = next; syncToolbar(); renderCurrent(false, true); persistState(); host.pushViewNow();
 }
 
 function toggleWordWrap(): void {
   settings = { ...settings, wordWrap: !settings.wordWrap };
   void ctx.settings.set?.("wordWrap", settings.wordWrap).catch(() => {});
-  syncToolbar();
-  renderCurrent(true, false);
+  syncToolbar(); renderCurrent(true, false);
 }
 
 function syncFollowButton(): void {
@@ -273,49 +280,43 @@ function syncFollowButton(): void {
   followBtn.classList.toggle("is-paused", vm === "paused");
   followBtn.setAttribute("aria-pressed", vm === "on" ? "true" : vm === "paused" ? "mixed" : "false");
   const ic = icon(vm === "paused" ? "follow-paused" : "follow");
-  if (vm === "paused") {
-    followBtn.replaceChildren(ic, el("span", "follow-paused-tag", "已暂停"));
-  } else {
-    followBtn.replaceChildren(ic);
-  }
-  const label =
-    vm === "on" ? "正在跟随副手打开的文件（点击关闭）"
-      : vm === "paused" ? "跟随已暂停（手动浏览中，点击恢复跟随）"
-        : "跟随已关闭（点击开启自动跟随副手）";
-  followBtn.title = label;
-  followBtn.setAttribute("aria-label", label);
+  if (vm === "paused") followBtn.replaceChildren(ic, el("span", "follow-paused-tag", "已暂停"));
+  else followBtn.replaceChildren(ic);
+  const label = vm === "on" ? "正在跟随副手打开的文件（点击关闭）"
+    : vm === "paused" ? "跟随已暂停（手动浏览中，点击恢复跟随）" : "跟随已关闭（点击开启自动跟随副手）";
+  followBtn.title = label; followBtn.setAttribute("aria-label", label);
 }
 
-function isCodeLikeLoaded(): boolean {
+const isCodeLikeLoaded = () => {
   const ok = currentLoaded?.status === "ok" ? currentLoaded : null;
   return ok?.previewer.id === "code" || ok?.previewer.id === "markdown";
-}
-
-function isRenderedMarkdownCapable(): boolean {
+};
+const isRenderedMarkdownCapable = () => {
   const ok = currentLoaded?.status === "ok" ? currentLoaded : null;
   return ok?.previewer.id === "markdown" && !(ok.data as { plainFallback?: boolean }).plainFallback;
-}
+};
 
 function syncToolbar(): void {
   const hasFile = host.mode === "ready" && Boolean(currentFilePath);
+  const isCommitMode = hasFile && activeTab === "commit-file" && Boolean(currentCommitOid);
   const isMd = isRenderedMarkdownCapable();
-  const isCodeLike = isCodeLikeLoaded();
 
-  fileViewSeg.hidden = !hasFile;
-  contentTabBtn.classList.toggle("is-active", activeTab === "content");
-  contentTabBtn.setAttribute("aria-pressed", String(activeTab === "content"));
-  diffTabBtn.classList.toggle("is-active", activeTab === "diff");
-  diffTabBtn.setAttribute("aria-pressed", String(activeTab === "diff"));
+  backWorkingBtn.hidden = !isCommitMode;
+  if (isCommitMode && currentFilePath && currentCommitOid) {
+    backWorkingBtn.title = `回到 ${currentFilePath} 现在的样子（退出提交 ${shortOid(currentCommitOid)} 对比）`;
+  }
+
+  fileViewSeg.hidden = !hasFile || (isNarrowBar && isCommitMode);
+  setBtnActive(contentTabBtn, activeTab === "content");
+  setBtnActive(diffTabBtn, activeTab === "diff");
   diffTabBtn.classList.toggle("has-changes", Boolean(currentFilePath && pickGitDiffForPath(gitStatus, currentFilePath)));
 
   const showMdSeg = hasFile && activeTab === "content" && isMd;
   mdSeg.hidden = !showMdSeg;
-  mdRenderBtn.classList.toggle("is-active", mdMode === "rendered");
-  mdRenderBtn.setAttribute("aria-pressed", String(mdMode === "rendered"));
-  mdSourceBtn.classList.toggle("is-active", mdMode === "source");
-  mdSourceBtn.setAttribute("aria-pressed", String(mdMode === "source"));
+  setBtnActive(mdRenderBtn, mdMode === "rendered");
+  setBtnActive(mdSourceBtn, mdMode === "source");
 
-  const canWrap = hasFile && activeTab === "content" && isCodeLike && (!showMdSeg || mdMode === "source");
+  const canWrap = hasFile && activeTab === "content" && isCodeLikeLoaded() && (!showMdSeg || mdMode === "source");
   wrapBtn.hidden = isNarrowBar || !canWrap;
   wrapBtn.classList.toggle("is-on", settings.wordWrap);
   wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
@@ -330,12 +331,9 @@ function openMoreMenu(): void {
   pop.style.left = `${clampPopoverLeft(rect.right - 172, window.innerWidth, 172)}px`;
   pop.style.top = `${rect.bottom + 4}px`;
 
-  const showMdSeg = isRenderedMarkdownCapable();
-  const canWrap = activeTab === "content" && isCodeLikeLoaded() && (!showMdSeg || mdMode === "source");
+  const canWrap = activeTab === "content" && isCodeLikeLoaded() && (!isRenderedMarkdownCapable() || mdMode === "source");
   if (canWrap) {
-    const wrapItem = document.createElement("button");
-    wrapItem.type = "button";
-    wrapItem.className = "menu-item";
+    const wrapItem = Object.assign(el("button", "menu-item"), { type: "button" });
     wrapItem.setAttribute("role", "menuitemcheckbox");
     wrapItem.setAttribute("aria-checked", String(settings.wordWrap));
     wrapItem.append(icon("wrap", "ic-xs"), el("span", "menu-item-label", "代码自动换行"));
@@ -343,16 +341,10 @@ function openMoreMenu(): void {
     wrapItem.addEventListener("click", () => { closeMoreMenu(); toggleWordWrap(); });
     pop.appendChild(wrapItem);
   }
-  const refItem = document.createElement("button");
-  refItem.type = "button";
-  refItem.className = "menu-item";
+  const refItem = Object.assign(el("button", "menu-item"), { type: "button" });
   refItem.setAttribute("role", "menuitem");
   refItem.append(icon("refresh", "ic-xs"), el("span", "menu-item-label", "刷新当前文件"));
-  refItem.addEventListener("click", () => {
-    closeMoreMenu();
-    if (currentFilePath) void openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
-    void host.requestGitStatus(0, 0);
-  });
+  refItem.addEventListener("click", () => { closeMoreMenu(); refreshCurrent(); });
   pop.appendChild(refItem);
 
   document.body.appendChild(pop);
@@ -361,16 +353,23 @@ function openMoreMenu(): void {
 
 function closeMoreMenu(immediate = false): void {
   if (!morePopover) return;
-  const pop = morePopover;
-  morePopover = null;
-  if (immediate) pop.remove();
-  else dismissPopover(pop);
+  const pop = morePopover; morePopover = null;
+  if (immediate) pop.remove(); else dismissPopover(pop);
 }
 
 function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideScrollTop?: number): void {
   if (!currentFilePath) { renderEmpty(); return; }
   if (activeTab === "commit-file" && currentCommitOid) {
-    stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, () => setTab("content"));
+    const back = () => {
+      if (!currentFilePath) return;
+      onUserInteract();
+      void openFile(currentFilePath, { preserveScroll: false, tab: "content", source: "user" });
+    };
+    if (!canUseCommitDiff || !isValidCommitOid(currentCommitOid)) {
+      stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, back);
+    } else {
+      void stageView.renderCommitDiff(ctx, host.project, currentFilePath, currentCommitOid, back, previewAbort?.signal);
+    }
     return;
   }
   if (activeTab === "diff") {
@@ -378,12 +377,29 @@ function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideSc
     return;
   }
   stageView.renderContent(currentLoaded, {
-    mode: mdMode,
-    wordWrap: settings.wordWrap,
-    preserveScroll,
-    savedScrollTop: overrideScrollTop ?? (preserveScroll ? stageView.getScrollTop() : 0),
-    animateSwap,
+    mode: mdMode, wordWrap: settings.wordWrap, preserveScroll,
+    savedScrollTop: overrideScrollTop ?? (preserveScroll ? stageView.getScrollTop() : 0), animateSwap,
   });
+}
+
+async function openCommitDiff(rawPath: string, rawCommit: string, source?: OpenEvent["source"]): Promise<void> {
+  const relPath = normalizeRelPath(rawPath);
+  const commitOid = rawCommit.trim().toLowerCase();
+  if (!host.project || !relPath || !commitOid) return;
+  previewToken++;
+  previewAbort?.abort();
+  previewAbort = new AbortController();
+
+  currentLoaded = null;
+  currentFilePath = relPath;
+  currentCommitOid = commitOid;
+  activeTab = "commit-file";
+  crumbs.render(relPath, commitOid);
+  syncToolbar();
+  renderCurrent(false, source !== "follow");
+  broadcastActiveFile(source);
+  persistState();
+  host.pushViewNow();
 }
 
 async function openFile(
@@ -397,73 +413,49 @@ async function openFile(
   const ctrl = (previewAbort = new AbortController());
 
   const loaded = await loadPreview({
-    ctx,
-    projectId: host.project,
-    path: relPath,
-    bustImageCache: opts.preserveScroll,
-    signal: ctrl.signal,
+    ctx, projectId: host.project, path: relPath, bustImageCache: opts.preserveScroll, signal: ctrl.signal,
   });
   if (ctrl.signal.aborted || token !== previewToken || loaded.status === "aborted") return false;
   if (loaded.status === "unauthorized") { host.showUnauthorized(); return false; }
 
-  currentLoaded = loaded;
-  currentFilePath = relPath;
-  currentCommitOid = null;
+  currentLoaded = loaded; currentFilePath = relPath; currentCommitOid = null;
   activeTab = opts.tab ?? (opts.preserveScroll ? activeTab : "content");
-  if (!opts.preserveScroll && isMarkdownFile(relPath)) {
-    mdMode = opts.line ? "source" : "rendered";
-  }
-  if (loaded.status === "ok") {
-    recentFiles = pushRecentFile(recentFiles, relPath);
-  }
-  crumbs.render(relPath, currentCommitOid);
+  if (!opts.preserveScroll && isMarkdownFile(relPath)) mdMode = opts.line ? "source" : "rendered";
+  if (loaded.status === "ok") recentFiles = pushRecentFile(recentFiles, relPath);
+  crumbs.render(relPath, null);
   syncToolbar();
   renderCurrent(opts.preserveScroll, opts.source !== "follow", opts.savedScrollTop);
-  if (loaded.status === "ok" && opts.line && activeTab === "content") {
-    stageView.scrollToLine(opts.line);
-  }
-  broadcastActiveFile(opts.source);
-  persistState();
-  host.pushViewNow();
+  if (loaded.status === "ok" && opts.line && activeTab === "content") stageView.scrollToLine(opts.line);
+  broadcastActiveFile(opts.source); persistState(); host.pushViewNow();
   return loaded.status === "ok";
 }
 
 async function handleInvalidation(projectId: string, notice: WorkspaceInvalidation): Promise<void> {
   if (projectId !== host.project || host.mode !== "ready") return;
-  if (notice.git?.worktree || notice.git?.shared || notice.resyncRequired) {
-    void host.requestGitStatus(140);
-  }
-  if (!currentFilePath) return;
+  if (notice.git?.worktree || notice.git?.shared || notice.resyncRequired) void host.requestGitStatus(140);
+  if (!currentFilePath || activeTab === "commit-file") return;
   const clean = normalizeRelPath(currentFilePath);
-  const hit = notice.resyncRequired || notice.dirsOnly || notice.invalidatedFiles.some((f) => normalizeRelPath(f) === clean);
-  if (hit) await openFile(clean, { preserveScroll: true, tab: activeTab });
+  if (notice.resyncRequired || notice.dirsOnly || notice.invalidatedFiles.some((f) => normalizeRelPath(f) === clean)) {
+    await openFile(clean, { preserveScroll: true, tab: activeTab });
+  }
 }
 
-// 响应文件树启动时的同步询问，立即回播当前打开文件
 const offQuery = ctx.onMessage(ACTIVE_FILE_QUERY_TOPIC, (raw) => {
   if (!raw || typeof raw !== "object" || !host.session) return;
   const o = raw as Record<string, unknown>;
-  if (o.session === host.session && o.project === host.project && currentFilePath) {
-    broadcastActiveFile();
-  }
+  if (o.session === host.session && o.project === host.project && currentFilePath) broadcastActiveFile();
 });
-
 const onDocClick = (ev: MouseEvent) => {
   if (morePopover && !morePopover.contains(ev.target as Node) && ev.target !== moreBtn) closeMoreMenu();
 };
-const onKeyDown = (ev: KeyboardEvent) => {
-  if (ev.key === "Escape") { crumbs.close(); closeMoreMenu(); }
-};
+const onKeyDown = (ev: KeyboardEvent) => { if (ev.key === "Escape") { crumbs.close(); closeMoreMenu(); } };
 document.addEventListener("click", onDocClick);
 document.addEventListener("keydown", onKeyDown);
 
 const stopSize = observeSize(app, ctx, ({ width, height }) => {
   const narrow = width < NARROW_BAR_WIDTH;
   if (narrow !== isNarrowBar) {
-    isNarrowBar = narrow;
-    crumbs.setCompact(narrow);
-    closeMoreMenu(true);
-    syncToolbar();
+    isNarrowBar = narrow; crumbs.setCompact(narrow); closeMoreMenu(true); syncToolbar();
   }
   app.classList.toggle("is-short", height < 220);
   app.classList.toggle("is-ultra-short", height < 170);
@@ -471,49 +463,35 @@ const stopSize = observeSize(app, ctx, ({ width, height }) => {
 
 ctx.settings.onChange((values) => {
   const prevWrap = settings.wordWrap;
-  settings = readSettings(values);
-  syncToolbar();
+  settings = readSettings(values); syncToolbar();
   if (prevWrap !== settings.wordWrap && currentFilePath) renderCurrent(true, false);
 });
 
 ctx.onDispose?.(() => {
-  previewAbort?.abort();
-  offQuery();
-  stopSize();
-  stateBucket.dispose();
-  crumbs.dispose();
-  stageView.dispose();
-  closeMoreMenu(true);
+  previewAbort?.abort(); offQuery(); stopSize(); stateBucket.dispose();
+  crumbs.dispose(); stageView.dispose(); closeMoreMenu(true);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeyDown);
   host.dispose();
 });
 
-topActions.append(fileViewSeg, mdSeg, followBtn, wrapBtn, refreshBtn, moreBtn);
+topActions.append(backWorkingBtn, fileViewSeg, mdSeg, followBtn, wrapBtn, refreshBtn, moreBtn);
 topbar.append(crumbs.rootEl, topActions);
 app.append(topbar, stageView.rootEl, overlayStage);
 document.body.replaceChildren(app);
-crumbs.setCompact(isNarrowBar);
-syncFollowButton();
-syncToolbar();
+crumbs.setCompact(isNarrowBar); syncFollowButton(); syncToolbar();
 
 (globalThis as unknown as Record<string, unknown>).__WORKSPACE_METRICS__ = () => {
   const pm = stageView.getMetrics();
   return {
-    view: "preview",
-    previewTotalLines: pm.totalLines,
-    previewMountedLines: pm.mountedLines,
-    followMode: followVisualMode(followState),
+    view: "preview", previewTotalLines: pm.totalLines, previewMountedLines: pm.mountedLines,
+    followMode: followVisualMode(followState), activeTab, commitOid: currentCommitOid,
   };
 };
 
 await host.start(async () => {
-  const [followRaw, saved] = await Promise.all([
-    ctx.data.read(FOLLOW_ENABLED_KEY).catch(() => true),
-    stateBucket.load(),
-  ]);
+  const [followRaw, saved] = await Promise.all([ctx.data.read(FOLLOW_ENABLED_KEY).catch(() => true), stateBucket.load()]);
   followState = { enabled: readFollowEnabled(followRaw), paused: false };
-  restoredState = saved;
-  recentFiles = saved?.recentFiles ?? [];
+  restoredState = saved; recentFiles = saved?.recentFiles ?? [];
   syncFollowButton();
 });

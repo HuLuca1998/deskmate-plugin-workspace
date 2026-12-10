@@ -43,6 +43,19 @@ export async function fetchTargetDiff(
   return { parsed, truncated };
 }
 
+/** 读取某次历史提交内单个文件的补丁（插件接口 1.10）。 */
+export async function fetchCommitFileDiff(
+  ctx: PluginContext,
+  projectId: string,
+  path: string,
+  commit: string,
+  signal?: AbortSignal,
+): Promise<{ parsed: ParsedDiff; truncated: boolean } | null> {
+  const d = await ctx.git.diff(projectId, path, { commit });
+  if (signal?.aborted) return null;
+  return { parsed: parseUnifiedDiff(d.patch), truncated: d.truncated };
+}
+
 /** 单行 Diff DOM 渲染器（固定 22px 行高，词级高亮与双列行号）。 */
 export function renderDiffRowEl(row: DiffRow): HTMLElement {
   const node = el("div", `diff-row is-${row.kind}`);

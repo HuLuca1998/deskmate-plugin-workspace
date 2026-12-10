@@ -15,7 +15,7 @@ import { isNotFoundError, isNotGrantedError, isTooLargeError, type PluginContext
 import { el, icon, type IconName } from "./icons.ts";
 import { buildMarkdownDocument } from "./markdown-view.ts";
 import { buildStateView, type StateTone } from "./page-runtime.ts";
-import { DIFF_ROW_HEIGHT, fetchTargetDiff, renderDiffRowEl } from "./preview-diff.ts";
+import { DIFF_ROW_HEIGHT, fetchCommitFileDiff, fetchTargetDiff, renderDiffRowEl } from "./preview-diff.ts";
 import { VirtualList } from "./virtual-list.ts";
 
 const CODE_ROW_HEIGHT = 20;
@@ -395,9 +395,70 @@ export class PreviewStageView {
     }
   }
 
-  /** 第三种预览模式：某个提交里的文件快照（当前宿主接口 1.9 尚未提供按提交读文件时给清晰说明）。 */
+  /** 第三种预览模式（宿主 ≥1.10）：某次提交里这个文件的改动，就绪后一次性替换不闪白。 */
+  async renderCommitDiff(
+    ctx: PluginContext,
+    projectId: string,
+    relPath: string,
+    commitOid: string,
+    onBackToWorking: () => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const short = commitOid.slice(0, 7);
+    const makeBackBtn = () => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "state-link-btn";
+      btn.textContent = "查看这个文件现在的样子";
+      btn.addEventListener("click", onBackToWorking);
+      return btn;
+    };
+    try {
+      const res = await fetchCommitFileDiff(ctx, projectId, relPath, commitOid, signal);
+      if (!res || signal?.aborted) return;
+      const { parsed, truncated } = res;
+      this.clearActive();
+      this.activeLoaded = null;
+      this.activePath = relPath;
+      this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
+      this.setFooter(`提交 ${short} · +${parsed.additions} −${parsed.deletions}`, "历史提交改动 · 只读");
+      if (parsed.binary || parsed.empty) {
+        this.bodyEl.replaceChildren(buildStateView({
+          iconName: parsed.binary ? "file" : "git-diff",
+          title: parsed.binary ? `提交 ${short} 中的二进制文件改动` : `提交 ${short} 中无文本差异`,
+          desc: parsed.binary
+            ? "二进制文件不展示文本行内差异。"
+            : "可能是文件权限变化、纯重命名或该提交未改写此文件正文。",
+          meta: relPath,
+          extra: [makeBackBtn()],
+        }));
+        return;
+      }
+      const scroller = el("div", "diff-scroll is-swap");
+      this.bodyEl.replaceChildren(scroller);
+      this.attachScroller(scroller);
+      this.diffVList = new VirtualList({ container: scroller, rowHeight: DIFF_ROW_HEIGHT, overscan: 8, renderRow: renderDiffRowEl });
+      this.diffVList.setItems(parsed.rows, false);
+    } catch (err) {
+      if (signal?.aborted) return;
+      this.clearActive();
+      this.activeLoaded = null;
+      this.setBanner(null);
+      this.setFooter(`${relPath} @ ${short}`, "历史提交改动");
+      this.bodyEl.replaceChildren(buildStateView({
+        iconName: "alert",
+        tone: "danger",
+        title: `无法读取提交 ${short} 的改动`,
+        desc: formatApiError(err, "请稍后重试。"),
+        meta: relPath,
+        extra: [makeBackBtn()],
+      }));
+    }
+  }
+
+  /** 第三种预览模式降级态（宿主 <1.10）：诚实说明当前宿主版本暂不支持读取提交内改动。 */
   renderCommitFileUnsupported(oid: string, relPath: string, onBackToWorking: () => void): void {
-    this.clearActive(); this.activePath = relPath; this.setBanner(null);
+    this.clearActive(); this.activeLoaded = null; this.activePath = relPath; this.setBanner(null);
     this.setFooter(`${relPath} @ ${oid.slice(0, 7)}`, "历史提交快照");
     const backBtn = document.createElement("button");
     backBtn.type = "button";

@@ -105,8 +105,9 @@ export class PreviewBreadcrumbs {
     });
 
     if (commitOid) {
-      const pill = el("span", "crumb-commit-pill mono", `@ ${commitOid.slice(0, 7)}`);
-      pill.title = `提交 ${commitOid} 中的文件快照`;
+      const pill = el("span", "crumb-commit-pill mono");
+      pill.append(icon("git-commit", "ic-xs"), el("span", "", commitOid.slice(0, 7)));
+      pill.title = `正在查看提交 ${commitOid} 里这个文件的改动`;
       this.rootEl.appendChild(pill);
     }
   }
