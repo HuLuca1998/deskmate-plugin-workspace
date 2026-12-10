@@ -136,6 +136,14 @@ export interface WorkspaceApi {
   watch(project: string, fn: (n: WorkspaceInvalidation) => void): () => void;
 }
 
+export type GitUpdateResult =
+  | { status: "updated"; from: string; to: string }
+  | { status: "upToDate" | "diverged" | "noUpstream" | "checkedOutElsewhere" };
+
+export type GitPushResult =
+  | { status: "pushed" | "forced" | "cancelled" | "stale" | "upToDate" }
+  | { status: "rejected"; detail: string };
+
 export interface WorkspaceGitApi {
   repo(project: string): Promise<WorkspaceRepo>;
   status(project: string): Promise<WorkspaceStatus>;
@@ -147,6 +155,10 @@ export interface WorkspaceGitApi {
   worktrees(project: string): Promise<WorkspaceWorktree[]>;
   stashes(project: string): Promise<WorkspaceStash[]>;
   numstat(project: string, opts?: { staged?: boolean }): Promise<WorkspaceNumstat[]>;
+  /** 更新一个本地分支（插件接口 1.10，需 gitWrite 权限）：仅快进。 */
+  update?(project: string, opts: { branch: string }): Promise<GitUpdateResult>;
+  /** 请宿主打开推送确认框（插件接口 1.10，需 gitWrite 权限）；强制推送由主人在宿主框内选择。 */
+  push?(project: string, opts: { branch: string }): Promise<GitPushResult>;
   /** 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动（插件接口 1.10）。 */
   diff(
     project: string,
@@ -208,7 +220,7 @@ export interface PluginContext {
       pet: boolean;
       systemMonitor: boolean;
       tools: boolean;
-      workspace: { files: boolean; git: boolean };
+      workspace: { files: boolean; git: boolean; gitWrite?: boolean };
     };
   };
   workspace: WorkspaceApi;

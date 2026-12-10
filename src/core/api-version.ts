@@ -4,7 +4,12 @@
  */
 
 export interface ApiVersionSource {
-  api?: { version?: string } | undefined;
+  api?: {
+    version?: string;
+    granted?: {
+      workspace?: { files?: boolean; git?: boolean; gitWrite?: boolean };
+    };
+  } | undefined;
   apiVersion?: string | undefined;
 }
 
@@ -47,4 +52,9 @@ export function readHostApiVersion(source: ApiVersionSource | string | undefined
 /** 宿主是否已支持插件接口 1.10（git.log 的 ref、git.commitFiles、带 commit 的 git.diff）。 */
 export function supportsGit110(source: ApiVersionSource | string | undefined): boolean {
   return isApiAtLeast(readHostApiVersion(source), 1, 10, 0);
+}
+
+/** 宿主是否达到 1.10 且已声明/授予 workspace.gitWrite 能力（不满足时菜单不展示写操作项）。 */
+export function supportsGitWrite(source: ApiVersionSource | undefined): boolean {
+  return supportsGit110(source) && source?.api?.granted?.workspace?.gitWrite === true;
 }

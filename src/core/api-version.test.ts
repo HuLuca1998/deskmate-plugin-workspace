@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isApiAtLeast, parseSemver, readHostApiVersion, supportsGit110 } from "./api-version.ts";
+import { isApiAtLeast, parseSemver, readHostApiVersion, supportsGit110, supportsGitWrite } from "./api-version.ts";
 
 describe("api-version 宿主版本判断", () => {
   it("按数值段解析 semver，正确区分 1.9 与 1.10", () => {
@@ -35,5 +35,13 @@ describe("api-version 宿主版本判断", () => {
     assert.equal(supportsGit110("1.10.0"), true);
     assert.equal(supportsGit110("1.9.5"), false);
     assert.equal(supportsGit110(undefined), false);
+  });
+
+  it("supportsGitWrite 要求版本 >= 1.10 且 granted.workspace.gitWrite 为真", () => {
+    assert.equal(supportsGitWrite({ api: { version: "1.10.0", granted: { workspace: { gitWrite: true } } } }), true);
+    assert.equal(supportsGitWrite({ api: { version: "1.10.0", granted: { workspace: { gitWrite: false } } } }), false);
+    assert.equal(supportsGitWrite({ api: { version: "1.10.0", granted: { workspace: {} } } }), false);
+    assert.equal(supportsGitWrite({ api: { version: "1.9.0", granted: { workspace: { gitWrite: true } } } }), false);
+    assert.equal(supportsGitWrite(undefined), false);
   });
 });
