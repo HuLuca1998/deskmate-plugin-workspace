@@ -8,6 +8,7 @@
 import {
   historyTargetFromRef, historyTargetFromWorktree, resolveViewingRowId, type HistoryTarget,
 } from "../core/branch-history.ts";
+import { resolveCommitBranchClick } from "../core/commit-detail.ts";
 import { formatApiError, formatCount, shortOid } from "../core/format.ts";
 import {
   defaultGitLayout, GIT_LAYOUT_STATE_KEY, parseGitLayoutState, type GitLayoutState,
@@ -23,12 +24,12 @@ import {
   type WorkspaceCommit, type WorkspaceStash,
 } from "../sdk/deskmate.ts";
 import { GitCommitListView } from "./git-commit-list.ts";
-import { GitContextMenu, type ActionRefMenuItem } from "./git-context-menu.ts";
+import { GitContextMenu } from "./git-context-menu.ts";
 import { GitDataStore, LOG_PAGE_SIZE } from "./git-data-store.ts";
 import { GitInspectorView } from "./git-inspector.ts";
 import {
   applyGitPaneSizes, buildGitErrorView, buildGitSkeleton, buildNotRepoView,
-  createHorizontalSplitter, createNarrowBar, registerGitDebugHooks, showRefTreeContextMenu,
+  createHorizontalSplitter, createNarrowBar, dispatchRefMenuAction, registerGitDebugHooks, showRefTreeContextMenu,
 } from "./git-page-helpers.ts";
 import { GitRefTreeView, type RefContextMenuEvent } from "./git-ref-tree.ts";
 import { GitStatusBar, GitToolRail } from "./git-toolbar.ts";
@@ -71,12 +72,7 @@ const { bar: narrowBar, logTab: nTabLog, refsTab: nTabRefs } = createNarrowBar({
 const statusBar = new GitStatusBar();
 const contextMenu = new GitContextMenu();
 const toolRail = new GitToolRail({
-  onToggleRefs: () => {
-    layoutState = { ...layoutState, refsCollapsed: !layoutState.refsCollapsed };
-    applyPaneSizes();
-    syncToolbar();
-    saveLayout();
-  },
+  onToggleRefs: () => { layoutState = { ...layoutState, refsCollapsed: !layoutState.refsCollapsed }; applyPaneSizes(); syncToolbar(); saveLayout(); },
   onUpdate: () => { const targets = resolveUpdateTargets(); if (targets.length) void runUpdate(targets); },
   onPush: () => { const target = resolvePushTarget(); if (target) void runPush(target); },
   onLocateCurrent: () => {
@@ -119,13 +115,15 @@ midCol.setAttribute("aria-label", "Git 提交历史与未提交改动");
 const commitListView = new GitCommitListView({
   onSelectUncommitted: () => {
     selectedStash = null; selectedCommits = []; uncommittedActive = true;
+    store.cancelCommitLoads();
     if (layoutMode !== "wide") inspectorOverlayOpen = true;
     renderInspector(); syncLayout(); persistSession(); host.pushViewNow();
   },
   onSelectCommits: (picked, openOverlay) => {
     selectedStash = null; uncommittedActive = false; selectedCommits = picked; selectedCommitFilePath = null;
     if (openOverlay && picked.length > 0 && layoutMode !== "wide") inspectorOverlayOpen = true;
-    if (picked.length === 1) loadDetailFiles(picked[0]!.oid);
+    if (picked.length === 1) loadSingleCommitData(picked[0]!.oid);
+    else store.cancelCommitLoads();
     renderRefTree(true); renderInspector(); syncLayout(); persistSession(); host.pushViewNow();
   },
   onLoadMore: () => void store.loadMoreCommits(() => renderAll(true)),
@@ -138,12 +136,14 @@ midCol.appendChild(commitListView.rootEl);
 const inspectorView = new GitInspectorView({
   onCloseOverlay: () => { inspectorOverlayOpen = false; syncLayout(); },
   onJumpCommit: (oid) => void openCommitByOid(oid),
+  onSelectBranch: (name) => void jumpToCommitBranch(name),
   onOpenCommitFile: (oid, file) => {
     if (!host.project || !store.canUseCommitFiles) return;
     selectedCommitFilePath = file.path;
     host.openInSession({ kind: "gitDiff", project: host.project, path: file.path, commit: oid });
   },
   onRetryCommitFiles: (oid) => loadDetailFiles(oid, true),
+  onRetryCommitDetail: (oid) => loadDetailMeta(oid, true),
   onSelectChangeDiff: (target) => {
     selectedDiff = target;
     inspectorView.setSelectedChangeDiff(target);
@@ -230,7 +230,7 @@ const host = new SessionViewHost({
     } else if (saved.tab === "changes" && store.classified.totalChanges > 0 && !store.viewingTarget) {
       uncommittedActive = true; selectedCommits = [];
     }
-    if (selectedCommits.length === 1) loadDetailFiles(selectedCommits[0]!.oid);
+    if (selectedCommits.length === 1) loadSingleCommitData(selectedCommits[0]!.oid);
     renderAll(true);
     inspectorView.setChangesScrollTop(saved.changesScrollTop);
     commitListView.setScrollTop(saved.historyScrollTop);
@@ -259,17 +259,14 @@ const layoutBucket = new PersistedBucket(ctx, GIT_LAYOUT_STATE_KEY, host.project
 const saveLayout = () => layoutBucket.save(layoutState, 180);
 const loadDetailFiles = (oid: string, force = false) =>
   void store.loadCommitFiles(oid, force, (id, st) => inspectorView.updateFiles(id, st, selectedCommitFilePath));
+const loadDetailMeta = (oid: string, force = false) =>
+  void store.loadCommitDetail(oid, force, (id, st) => inspectorView.updateCommitDetail(id, st));
+const loadSingleCommitData = (oid: string) => { loadDetailFiles(oid); loadDetailMeta(oid); };
 
 function pickInitialSelection(): void {
   if (store.repoInfo?.subdir) { uncommittedActive = true; selectedCommits = []; return; }
-  if (store.commits[0]) {
-    uncommittedActive = false;
-    selectedCommits = [store.commits[0]];
-    loadDetailFiles(store.commits[0].oid);
-  } else if (store.classified.totalChanges > 0) {
-    uncommittedActive = true;
-    selectedCommits = [];
-  }
+  if (store.commits[0]) { uncommittedActive = false; selectedCommits = [store.commits[0]]; loadSingleCommitData(store.commits[0].oid); }
+  else if (store.classified.totalChanges > 0) { uncommittedActive = true; selectedCommits = []; }
 }
 
 const currentLocalBranchName = () => store.refs.find((r) => !r.remote && r.current)?.name ?? null;
@@ -292,23 +289,14 @@ function openRefContextMenu(ev: RefContextMenuEvent): void {
   showRefTreeContextMenu({
     menu: contextMenu, ev, currentLocalBranch: currentLocalBranchName(), isViewingForeign: Boolean(store.viewingTarget),
     canBrowseHistory: store.canUseBranchHistory, canWrite: store.canWrite, isSubdir: Boolean(store.repoInfo?.subdir),
-    onAction: handleMenuAction,
+    onAction: (action, row) => dispatchRefMenuAction(action, row, {
+      switchTarget: (t) => void switchHistoryTarget(t), selectStash,
+      runUpdate: (b) => void runUpdate(b), runPush: (b) => void runPush(b),
+      toggleNode: (r) => refTreeView.toggleNodeByRow(r),
+      expandAll: () => refTreeView.expandAll(), collapseAll: () => refTreeView.collapseAll(),
+      clearSelection: () => refTreeView.clearSelection(),
+    }),
   });
-}
-function handleMenuAction(action: ActionRefMenuItem, row: RefContextMenuEvent["row"]): void {
-  if (action.id === "return-head") { void switchHistoryTarget(null); return; }
-  if (action.id === "view-history") {
-    if (row.kind === "branch") void switchHistoryTarget(historyTargetFromRef(row.ref));
-    else if (row.kind === "worktree") { const t = historyTargetFromWorktree(row.worktree); if (t !== "unavailable") void switchHistoryTarget(t); }
-    return;
-  }
-  if (action.id === "view-stash" && row.kind === "stash") selectStash(row.stash);
-  else if (action.id === "update-branches" && action.branches?.length) void runUpdate(action.branches);
-  else if (action.id === "push-branch" && action.branch) void runPush(action.branch);
-  else if (action.id === "toggle-node") refTreeView.toggleNodeByRow(row);
-  else if (action.id === "expand-all") refTreeView.expandAll();
-  else if (action.id === "collapse-all") refTreeView.collapseAll();
-  else if (action.id === "clear-selection") refTreeView.clearSelection();
 }
 
 function persistSession(): void {
@@ -328,8 +316,17 @@ function persistSession(): void {
 
 function selectStash(stash: WorkspaceStash): void {
   selectedStash = stash; uncommittedActive = false; selectedCommitFilePath = null;
+  store.cancelCommitDetailLoad();
   if (layoutMode !== "wide") inspectorOverlayOpen = true;
   renderRefTree(true); loadDetailFiles(stash.oid); renderInspector(); syncLayout();
+}
+
+async function jumpToCommitBranch(branchName: string): Promise<void> {
+  if (!store.canUseBranchHistory) return;
+  const hit = resolveCommitBranchClick(branchName, store.refs);
+  if (layoutState.refsCollapsed) { layoutState = { ...layoutState, refsCollapsed: false }; applyPaneSizes(); saveLayout(); }
+  await switchHistoryTarget(hit.target);
+  if (hit.rowId) refTreeView.locateRowById(hit.rowId);
 }
 
 async function switchHistoryTarget(nextTarget: HistoryTarget | null): Promise<void> {
@@ -342,7 +339,8 @@ async function switchHistoryTarget(nextTarget: HistoryTarget | null): Promise<vo
   const prevOid = selectedCommits.length === 1 ? selectedCommits[0]?.oid : undefined;
   const kept = prevOid ? findCommitByOid(store.commits, prevOid) : undefined;
   selectedCommits = kept ? [kept] : store.commits[0] ? [store.commits[0]] : [];
-  if (selectedCommits.length === 1) loadDetailFiles(selectedCommits[0]!.oid);
+  if (selectedCommits.length === 1) loadSingleCommitData(selectedCommits[0]!.oid);
+  else store.cancelCommitLoads();
   renderAll(false); refTreeView.revealViewing(); persistSession(); host.pushViewNow();
 }
 
@@ -406,7 +404,7 @@ function renderInspector(): void {
   if (selectedStash) inspectorView.renderStash(selectedStash, store.getFilesState(selectedStash.oid), selectedCommitFilePath);
   else if (uncommittedActive || selectedCommits.length === 0) inspectorView.renderUncommitted(store.branchInfo, store.repoInfo, store.classified, selectedDiff, true);
   else if (selectedCommits.length > 1) inspectorView.renderMultiCommits(selectedCommits);
-  else inspectorView.renderCommit(selectedCommits[0]!, store.repoInfo, store.getFilesState(selectedCommits[0]!.oid), selectedCommitFilePath);
+  else inspectorView.renderCommit(selectedCommits[0]!, store.repoInfo, store.getFilesState(selectedCommits[0]!.oid), store.getCommitDetailState(selectedCommits[0]!.oid), selectedCommitFilePath);
 }
 
 const renderAll = (preserveScroll = true) => { renderCommitList(preserveScroll); renderRefTree(preserveScroll); renderInspector(); syncLayout(); };
@@ -418,13 +416,13 @@ async function openCommitByOid(oid: string): Promise<void> {
   const hit = await store.findOrFetchCommit(oid);
   selectedCommits = hit ? [hit] : [];
   if (layoutMode !== "wide") inspectorOverlayOpen = true;
-  if (hit) loadDetailFiles(hit.oid);
+  if (hit) loadSingleCommitData(hit.oid);
+  else store.cancelCommitLoads();
   renderAll(true);
   if (!hit) {
     inspectorView.renderNotice(
       store.repoInfo?.subdir ? "子目录项目无法查看整仓提交" : "未在当前历史中找到该提交",
-      store.repoInfo?.subdir ? "项目位于 Git 仓库子目录中。" : "该提交可能位于其他分支或已被清理。",
-      oid,
+      store.repoInfo?.subdir ? "项目位于 Git 仓库子目录中。" : "该提交可能位于其他分支或已被清理。", oid,
     );
   }
   persistSession(); host.pushViewNow();

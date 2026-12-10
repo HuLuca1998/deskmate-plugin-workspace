@@ -83,6 +83,14 @@ export interface WorkspaceCommit {
   subject: string;
 }
 
+/** 一次提交的完整详情（插件接口 1.10）：含正文全文与所属分支列表。 */
+export interface WorkspaceCommitDetail extends WorkspaceCommit {
+  body: string;
+  truncated: boolean;
+  branches: string[];
+  branchesTotal: number;
+}
+
 export interface WorkspaceRef {
   name: string;
   remote: boolean;
@@ -149,6 +157,8 @@ export interface WorkspaceGitApi {
   status(project: string): Promise<WorkspaceStatus>;
   /** 分页读取提交历史；ref 给分支名或提交号就看它的（插件接口 1.10），不给是当前分支。 */
   log(project: string, opts?: { limit?: number; skip?: number; ref?: string }): Promise<WorkspaceCommit[]>;
+  /** 一次提交的详情（插件接口 1.10）：说明正文全文（超 64 KiB 截断）与包含它的分支列表（最多 50 个）。 */
+  commit?(project: string, opts: { commit: string }): Promise<WorkspaceCommitDetail>;
   /** 某次提交改了哪些文件、各增删多少行（插件接口 1.10）；commit 是 7 到 40 位小写十六进制。 */
   commitFiles?(project: string, opts: { commit: string }): Promise<WorkspaceNumstat[]>;
   refs(project: string): Promise<WorkspaceRef[]>;

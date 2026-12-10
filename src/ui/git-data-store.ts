@@ -18,12 +18,18 @@ import { classifyGitStatus, summarizeBranch, type BranchSummary, type Classified
 import { hasMoreCommitPages } from "../core/git-view.ts";
 import { findCommitByOid } from "../core/open-follow.ts";
 import type {
-  PluginContext, WorkspaceCommit, WorkspaceNumstat, WorkspaceRef,
+  PluginContext, WorkspaceCommit, WorkspaceCommitDetail, WorkspaceNumstat, WorkspaceRef,
   WorkspaceRepo, WorkspaceStash, WorkspaceStatus, WorkspaceWorktree,
 } from "../sdk/deskmate.ts";
 import type { CommitBranchChip } from "./git-commit-list.ts";
 import type { CommitFilesState } from "./git-commit-files.ts";
 import type { IconName } from "./icons.ts";
+
+export type CommitDetailState =
+  | { status: "unsupported" }
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; detail: WorkspaceCommitDetail };
 
 export const LOG_PAGE_SIZE = 50;
 const COMMIT_SEARCH_BATCH = 200;
@@ -36,6 +42,7 @@ const wrap = <T>(p: Promise<T>) =>
 export class GitDataStore {
   readonly canUseBranchHistory: boolean;
   readonly canUseCommitFiles: boolean;
+  readonly canUseCommitDetail: boolean;
   readonly canWriteBase: boolean;
 
   repoInfo: WorkspaceRepo | null = null;
@@ -60,12 +67,16 @@ export class GitDataStore {
 
   detailFilesOid: string | null = null;
   detailFilesState: CommitFilesState = { status: "unsupported" };
+  detailCommitOid: string | null = null;
+  detailCommitState: CommitDetailState = { status: "unsupported" };
 
   private lastStagedNumstat: WorkspaceNumstat[] = [];
   private lastUnstagedNumstat: WorkspaceNumstat[] = [];
   private historyToken = 0;
   private filesToken = 0;
+  private detailToken = 0;
   private readonly filesCache = new Map<string, WorkspaceNumstat[]>();
+  private readonly detailCache = new Map<string, WorkspaceCommitDetail>();
   private readonly ctx: PluginContext;
   private readonly getProject: () => string;
 
@@ -74,6 +85,7 @@ export class GitDataStore {
     this.getProject = getProject;
     this.canUseBranchHistory = supportsGit110(ctx);
     this.canUseCommitFiles = this.canUseBranchHistory && typeof ctx.git.commitFiles === "function";
+    this.canUseCommitDetail = this.canUseBranchHistory && typeof ctx.git.commit === "function";
     this.canWriteBase =
       supportsGitWrite(ctx) &&
       typeof ctx.git.update === "function" &&
@@ -152,6 +164,18 @@ export class GitDataStore {
     this.hasMoreCommits = true;
     this.switchingBranch = false;
     this.logError = this.refsError = this.wtError = this.stashError = undefined;
+    this.detailCache.clear();
+    this.cancelCommitLoads();
+  }
+
+  /** 取消在途的提交文件与提交详情请求（切到非单选提交或离开时调用）。 */
+  cancelCommitLoads(): void {
+    this.filesToken++;
+    this.detailToken++;
+  }
+
+  cancelCommitDetailLoad(): void {
+    this.detailToken++;
   }
 
   applySharedStatus(raw: WorkspaceStatus): void {
@@ -195,7 +219,7 @@ export class GitDataStore {
       wrap(this.ctx.git.stashes(projectId)),
     ]);
     if (projectId !== this.getProject()) return false;
-    if (refsOut.ok) { this.refs = refsOut.val; this.refsError = undefined; }
+    if (refsOut.ok) { this.refs = refsOut.val; this.refsError = undefined; this.detailCache.clear(); }
     else this.refsError = formatApiError(refsOut.err, "读取分支失败");
     if (wtOut.ok) { this.worktrees = wtOut.val; this.wtError = undefined; }
     else this.wtError = formatApiError(wtOut.err, "读取工作树失败");
@@ -382,6 +406,58 @@ export class GitDataStore {
       if (token !== this.filesToken || projectId !== this.getProject()) return;
       this.detailFilesState = { status: "error", message: formatApiError(err, "读取变更文件失败。") };
       onUpdate(oid, this.detailFilesState);
+    }
+  }
+
+  getCommitDetailState(oid: string): CommitDetailState {
+    if (this.detailCommitOid === oid) return this.detailCommitState;
+    if (!this.canUseCommitDetail) return { status: "unsupported" };
+    const cached = this.detailCache.get(oid.toLowerCase());
+    return cached ? { status: "ready", detail: cached } : { status: "loading" };
+  }
+
+  /** 按需拉取提交正文全文与所属分支；换提交时递增 token 取消上一次在途请求，宿主 <1.10 静默跳过。 */
+  async loadCommitDetail(oid: string, force: boolean, onUpdate: (oid: string, state: CommitDetailState) => void): Promise<void> {
+    if (!this.canUseCommitDetail) {
+      this.detailCommitOid = oid;
+      this.detailCommitState = { status: "unsupported" };
+      onUpdate(oid, this.detailCommitState);
+      return;
+    }
+    const cleanOid = oid.toLowerCase();
+    if (!isValidCommitOid(cleanOid)) {
+      this.detailCommitOid = oid;
+      this.detailCommitState = { status: "error", message: "提交号格式无效，无法读取提交详情。" };
+      onUpdate(oid, this.detailCommitState);
+      return;
+    }
+    const cached = !force ? this.detailCache.get(cleanOid) : undefined;
+    if (cached) {
+      this.detailToken++;
+      this.detailCommitOid = oid;
+      this.detailCommitState = { status: "ready", detail: cached };
+      onUpdate(oid, this.detailCommitState);
+      return;
+    }
+    const token = ++this.detailToken;
+    const projectId = this.getProject();
+    this.detailCommitOid = oid;
+    this.detailCommitState = { status: "loading" };
+    onUpdate(oid, this.detailCommitState);
+    try {
+      const detail = await this.ctx.git.commit!(projectId, { commit: cleanOid });
+      if (token !== this.detailToken || projectId !== this.getProject()) return;
+      this.detailCache.set(cleanOid, detail);
+      if (this.detailCache.size > FILES_CACHE_CAP) {
+        const oldest = this.detailCache.keys().next().value;
+        if (oldest) this.detailCache.delete(oldest);
+      }
+      this.detailCommitState = { status: "ready", detail };
+      onUpdate(oid, this.detailCommitState);
+    } catch (err) {
+      if (token !== this.detailToken || projectId !== this.getProject()) return;
+      this.detailCommitState = { status: "error", message: formatApiError(err, "读取提交详情失败。") };
+      onUpdate(oid, this.detailCommitState);
     }
   }
 

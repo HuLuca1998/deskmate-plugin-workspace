@@ -2,12 +2,13 @@
  * Git 页面轻量辅助工具（水平分隔缝拖拽、骨架屏、右键菜单目标映射）：
  * 拆分以保持 git-page.ts 简洁可读且单文件 ≤ 500 行。
  */
-import { historyTargetFromWorktree } from "../core/branch-history.ts";
+import { historyTargetFromRef, historyTargetFromWorktree, type HistoryTarget } from "../core/branch-history.ts";
 import { buildRefContextMenu, type RefContextTarget } from "../core/git-actions.ts";
 import {
   clampNumber, REFS_WIDTH_MAX, REFS_WIDTH_MIN, resolveEffectiveWidths, RIGHT_WIDTH_MAX, RIGHT_WIDTH_MIN,
   type GitLayoutState,
 } from "../core/git-layout.ts";
+import type { WorkspaceStash } from "../sdk/deskmate.ts";
 import type { ActionRefMenuItem, GitContextMenu } from "./git-context-menu.ts";
 import type { RefContextMenuEvent } from "./git-ref-tree.ts";
 import { el, iconButton } from "./icons.ts";
@@ -198,6 +199,36 @@ export function applyGitPaneSizes(opts: {
   refsCol.hidden = hideRefs;
   leftSplitter.hidden = layoutMode === "narrow" || hideRefs;
   rightSplitter.hidden = layoutMode !== "wide";
+}
+
+/** 分发分支树右键菜单点击事件。 */
+export function dispatchRefMenuAction(
+  action: ActionRefMenuItem,
+  row: RefContextMenuEvent["row"],
+  handlers: {
+    switchTarget: (t: HistoryTarget | null) => void;
+    selectStash: (s: WorkspaceStash) => void;
+    runUpdate: (branches: readonly string[]) => void;
+    runPush: (branch: string) => void;
+    toggleNode: (row: RefContextMenuEvent["row"]) => void;
+    expandAll: () => void;
+    collapseAll: () => void;
+    clearSelection: () => void;
+  },
+): void {
+  if (action.id === "return-head") { handlers.switchTarget(null); return; }
+  if (action.id === "view-history") {
+    if (row.kind === "branch") handlers.switchTarget(historyTargetFromRef(row.ref));
+    else if (row.kind === "worktree") { const t = historyTargetFromWorktree(row.worktree); if (t !== "unavailable") handlers.switchTarget(t); }
+    return;
+  }
+  if (action.id === "view-stash" && row.kind === "stash") handlers.selectStash(row.stash);
+  else if (action.id === "update-branches" && action.branches?.length) handlers.runUpdate(action.branches);
+  else if (action.id === "push-branch" && action.branch) handlers.runPush(action.branch);
+  else if (action.id === "toggle-node") handlers.toggleNode(row);
+  else if (action.id === "expand-all") handlers.expandAll();
+  else if (action.id === "collapse-all") handlers.collapseAll();
+  else if (action.id === "clear-selection") handlers.clearSelection();
 }
 
 /** 将测试与性能采样钩子挂到全局对象（仅 dev/无头验证脚本调用）。 */
