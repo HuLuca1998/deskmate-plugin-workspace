@@ -320,20 +320,7 @@ html, body {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-.auth-caps { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin-top: 2px; }
-.auth-cap-pill {
-  display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px;
-  color: var(--foreground); background: var(--secondary); border: 1px solid var(--border);
-  border-radius: 999px; padding: 2px 7px;
-}
-.auth-req-btn {
-  margin-top: 2px; width: 34px; height: 34px; border-radius: 999px;
-  background: var(--primary); color: var(--primary-foreground);
-}
-.auth-req-btn:hover:not(:disabled) { background: var(--primary); color: var(--primary-foreground); opacity: 0.9; }
-.auth-req-btn:disabled { opacity: 0.6; cursor: wait; }
-.auth-feedback { font-size: 11px; color: var(--warn-ink); line-height: 1.4; }
-.auth-feedback.is-pending { color: var(--muted-foreground); }
+
 
 /* 200px 窄树视图下的紧凑状态卡 */
 @media (max-width: 260px) {
@@ -344,7 +331,7 @@ html, body {
   .state-desc { font-size: 11px; }
 }
 
-/* 160px~220px 极矮底部视图下的横向紧凑状态卡（保证授权按钮不裁切） */
+/* 160px~220px 极矮底部视图下的横向紧凑状态卡 */
 @media (max-height: 220px) and (min-width: 440px) {
   .state-center { padding: 8px 14px; }
   .state-card {
@@ -355,8 +342,6 @@ html, body {
     gap: 12px;
   }
   .state-copy { align-items: flex-start; flex: 1; min-width: 0; }
-  .auth-caps { display: none; }
-  .auth-req-btn { margin-top: 0; }
 }
 
 /* 语义色 */

@@ -146,7 +146,6 @@ export function shortOid(oid) {
 const ERR_BY_CODE = {
     40001: "请求格式异常，请稍后重试。",
     40005: "文件路径无效或超出了当前项目目录。",
-    40303: "当前项目尚未授权访问，请先允许只读权限。",
     40408: "找不到指定的文件或目录。",
     41300: "文件体积超出预览上限。",
     42204: "目标不是普通文件，无法读取内容。",
@@ -157,7 +156,6 @@ const ERR_BY_CODE = {
 const ERR_BY_KEY = {
     "err.request.badJson": ERR_BY_CODE[40001],
     "err.workspace.badPath": ERR_BY_CODE[40005],
-    "err.workspace.notGranted": ERR_BY_CODE[40303],
     "err.workspace.notFound": ERR_BY_CODE[40408],
     "err.request.tooLarge": ERR_BY_CODE[41300],
     "err.workspace.notFile": ERR_BY_CODE[42204],

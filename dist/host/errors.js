@@ -1,0 +1,25 @@
+export const ERRORS = {
+    chatProjectNotFound: { code: 40404, key: "err.chat.projectNotFound" },
+    gitFailed: { code: 50211, key: "err.git.failed" },
+    gitNotRepo: { code: 42205, key: "err.git.notRepo" },
+    gitTimeout: { code: 50401, key: "err.git.timeout" },
+    gitUnsafeConfig: { code: 42206, key: "err.git.unsafeConfig" },
+    internal: { code: 50000, key: "err.internal" },
+    invalid: { code: 40001, key: "err.validation.invalid" },
+    notFound: { code: 40400, key: "err.route.notFound" },
+    tooLarge: { code: 41300, key: "err.request.tooLarge" },
+    workspaceBadPath: { code: 40005, key: "err.workspace.badPath" },
+    workspaceNotFile: { code: 42204, key: "err.workspace.notFile" },
+    workspaceNotFound: { code: 40408, key: "err.workspace.notFound" },
+};
+export class ApiError extends Error {
+    code;
+    def;
+    params;
+    constructor(def, params = {}) {
+        super(def.key);
+        this.def = def;
+        this.code = def.code;
+        this.params = params;
+    }
+}

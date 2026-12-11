@@ -69,7 +69,7 @@ export function buildRefContextMenu(input) {
     }
     return items;
 }
-/** 将 ctx.git.update 的返回结果转为自然中文反馈。 */
+/** 将 git.update 的返回结果转为自然中文反馈。 */
 export function formatUpdateResult(branch, res) {
     switch (res.status) {
         case "updated":
@@ -87,7 +87,7 @@ export function formatUpdateResult(branch, res) {
             return { tone: "warn", text: `${branch}：别的工作树正签出着它，没有动` };
     }
 }
-/** 将 ctx.git.push 的返回结果转为自然中文反馈。 */
+/** 将 git.push 的返回结果转为自然中文反馈。 */
 export function formatPushResult(branch, res) {
     switch (res.status) {
         case "pushed":
@@ -104,20 +104,10 @@ export function formatPushResult(branch, res) {
             return { tone: "danger", text: `${branch}：远端没收：${res.detail?.trim() || "推送被拒绝"}` };
     }
 }
-/** 识别 Git 写操作专属错误（40303 gitWrite 未授权、42206 危险仓库配置项）及其他错误。 */
+/** 识别 Git 写操作专属错误（42206 危险仓库配置项）及其他错误。 */
 export function formatGitWriteError(branch, err) {
     if (err && typeof err === "object") {
         const e = err;
-        if (e.code === 40303 || e.message === "err.workspace.notGranted") {
-            const cap = typeof e.params?.cap === "string" ? e.params.cap : "";
-            if (cap === "gitWrite") {
-                return {
-                    tone: "warn",
-                    text: `${branch}：还没有「Git 写」权限，请在授权卡中同意后再试`,
-                };
-            }
-            return { tone: "warn", text: `${branch}：当前项目尚未授权访问，请先允许权限` };
-        }
         if (e.code === 42206 || e.message === "err.git.unsafeConfig") {
             const key = typeof e.params?.key === "string" && e.params.key.trim() ? e.params.key.trim() : "未知配置项";
             return {

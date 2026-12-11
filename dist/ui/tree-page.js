@@ -1,3 +1,4 @@
+import { createWorkspace } from "../sdk/workspace.js";
 /**
  * 文件树会话视图入口（tree.html）：
  * - 固定绑定 ctx.view.session + ctx.view.project；
@@ -11,11 +12,12 @@ import { ancestorDirs } from "../core/open-follow.js";
 import { ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parseActiveFileMessage, parseRevealDirMessage, parseTreeSessionState, REVEAL_DIR_TOPIC, TREE_VIEW_STATE_KEY, } from "../core/session-state.js";
 import { readSettings } from "../core/settings.js";
 import { FileTreeStore, parseGitIgnore } from "../core/tree.js";
-import { connect, isNotFoundError, isNotGrantedError } from "../sdk/deskmate.js";
+import { connect, isNotFoundError } from "../sdk/deskmate.js";
 import { el, iconButton } from "./icons.js";
 import { buildStateView, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
 import { FileTreeView } from "./tree-view.js";
 const ctx = await connect();
+const { workspace } = createWorkspace(ctx);
 let settings = readSettings(ctx.settings.get());
 let gitStatus = classifyGitStatus(null);
 let ignoreRules = [];
@@ -86,7 +88,6 @@ const host = new SessionViewHost({
     viewId: "tree",
     overlayEl: overlayStage,
     emptyIcon: "folder",
-    loadingTitle: "正在读取项目目录…",
     onModeChange: (m) => {
         const ok = m === "ready";
         treeView.rootEl.hidden = !ok;
@@ -113,7 +114,7 @@ const host = new SessionViewHost({
             restoreDirs = [...treeStore.expanded];
         }
         try {
-            const rootListing = await ctx.workspace.list(projectId, "");
+            const rootListing = await workspace.list(projectId, "");
             if (host.isStale(token))
                 return "other";
             treeStore.setListing("", rootListing);
@@ -121,8 +122,6 @@ const host = new SessionViewHost({
         catch (err) {
             if (host.isStale(token))
                 return "other";
-            if (isNotGrantedError(err))
-                return "unauthorized";
             host.setMode("error");
             overlayStage.replaceChildren(buildStateView({
                 iconName: "alert", tone: "danger", title: "读取项目目录失败",
@@ -132,7 +131,7 @@ const host = new SessionViewHost({
             return "other";
         }
         const [gitignoreRes] = await Promise.all([
-            ctx.workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
+            workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
             ...restoreDirs.map((dir) => fetchDir(projectId, dir)),
         ]);
         if (host.isStale(token))
@@ -221,7 +220,7 @@ async function fetchDir(projectId, dir) {
         rebuildRows(true);
     }
     try {
-        const listing = await ctx.workspace.list(projectId, dir);
+        const listing = await workspace.list(projectId, dir);
         if (projectId !== host.project)
             return false;
         treeStore.setListing(dir, listing);
@@ -231,10 +230,6 @@ async function fetchDir(projectId, dir) {
     catch (err) {
         if (!had)
             treeStore.setLoading(dir, false);
-        if (isNotGrantedError(err)) {
-            host.showUnauthorized();
-            return false;
-        }
         if (dir && isNotFoundError(err)) {
             treeStore.expanded.delete(dir);
             treeStore.listings.delete(dir);
@@ -337,7 +332,9 @@ ctx.settings.onChange((values) => {
     treeView.syncSettings(settings.showIgnored, settings.showHidden);
     rebuildRows(true);
 });
-ctx.onDispose?.(() => {
+window.addEventListener("pagehide", (event) => {
+    if (event.persisted)
+        return;
     offActiveFile();
     offRevealDir();
     stopSize();

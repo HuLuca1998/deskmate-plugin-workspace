@@ -1,15 +1,16 @@
+import { confirmPush } from "./git-push-dialog.ts";
+import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * Git 会话视图入口（git.html，照 GoLand 分支管理重构）：
  * - ≥860px 五块全展：最左竖排工具列 | 分支树 | 表格式提交日志 | 右上变更文件树 + 右下提交说明（分隔缝均可拖，宽度按项目记忆）；
  * - 640–859px 两栏 + 右侧滑入详情；<640px 窄屏「日志 | 分支」两段切换；
- * - 支持 ⌘/Shift/⌘A/Esc 多选、分支右键与键盘菜单、1.10 更新/推送写操作与非阻塞反馈；
- * - 宿主 <1.10 或未授 gitWrite 时不渲染写操作项，并保持 1.9 既有降级表现。
+ * - 支持 ⌘/Shift/⌘A/Esc 多选、分支右键与键盘菜单、更新/推送写操作与非阻塞反馈；
  */
 import {
   historyTargetFromRef, historyTargetFromWorktree, resolveViewingRowId, type HistoryTarget,
 } from "../core/branch-history.ts";
 import { resolveCommitBranchClick } from "../core/commit-detail.ts";
-import { formatApiError, formatCount, shortOid } from "../core/format.ts";
+import { formatApiError, formatCount } from "../core/format.ts";
 import {
   defaultGitLayout, GIT_LAYOUT_STATE_KEY, parseGitLayoutState, type GitLayoutState,
 } from "../core/git-layout.ts";
@@ -20,7 +21,7 @@ import {
   type GitSessionState,
 } from "../core/session-state.ts";
 import {
-  connect, isNotGitRepoError, isNotGrantedError, type PluginContext,
+  connect, isNotGitRepoError, type PluginContext,
   type WorkspaceCommit, type WorkspaceStash,
 } from "../sdk/deskmate.ts";
 import { GitCommitListView } from "./git-commit-list.ts";
@@ -43,6 +44,7 @@ type LayoutMode = "wide" | "medium" | "narrow";
 type NarrowTab = "log" | "refs";
 
 const ctx: PluginContext = await connect();
+const { git } = createWorkspace(ctx);
 
 let layoutMode: LayoutMode =
   window.innerWidth >= WIDE_BREAKPOINT ? "wide" : window.innerWidth >= MEDIUM_BREAKPOINT ? "medium" : "narrow";
@@ -93,9 +95,9 @@ const refTreeView = new GitRefTreeView({
   onExpandedChange: (ids) => refExpandedBucket.save(ids),
   onScrollChange: () => persistSession(),
   onSelectHead: () => void switchHistoryTarget(null),
-  onSelectBranch: (ref) => { if (store.canUseBranchHistory) void switchHistoryTarget(historyTargetFromRef(ref)); },
+  onSelectBranch: (ref) => { void switchHistoryTarget(historyTargetFromRef(ref)); },
   onSelectWorktree: (wt) => {
-    if (!store.canUseBranchHistory) return;
+
     const t = historyTargetFromWorktree(wt);
     if (t !== "unavailable") { void switchHistoryTarget(t); return; }
     selectedStash = null; selectedCommits = []; uncommittedActive = false;
@@ -103,7 +105,7 @@ const refTreeView = new GitRefTreeView({
     inspectorView.renderWorktreeUnavailable(wt);
     syncLayout();
   },
-  onSelectStash: (stash) => { if (store.canUseBranchHistory) selectStash(stash); },
+  onSelectStash: (stash) => { selectStash(stash); },
   onSelectionChange: () => syncToolbar(),
   onContextMenu: (ev) => openRefContextMenu(ev),
 });
@@ -138,7 +140,7 @@ const inspectorView = new GitInspectorView({
   onJumpCommit: (oid) => void openCommitByOid(oid),
   onSelectBranch: (name) => void jumpToCommitBranch(name),
   onOpenCommitFile: (oid, file) => {
-    if (!host.project || !store.canUseCommitFiles) return;
+    if (!host.project) return;
     selectedCommitFilePath = file.path;
     host.openInSession({ kind: "gitDiff", project: host.project, path: file.path, commit: oid });
   },
@@ -177,9 +179,8 @@ const showGitError = (title: string, err: unknown) => {
 };
 
 const host = new SessionViewHost({
-  ctx, viewId: "git", overlayEl: overlayStage, emptyIcon: "git-branch", loadingTitle: "正在读取 Git 信息…",
+  ctx, viewId: "git", overlayEl: overlayStage, emptyIcon: "git-branch",
   acceptsTarget: (t) => t.kind === "commit",
-  pendingHint: (ev) => (ev.target.kind === "commit" ? `提交 ${shortOid(ev.target.oid)}` : undefined),
   onModeChange: (m) => {
     const ok = m === "ready";
     stage.hidden = !ok; overlayStage.hidden = ok;
@@ -192,11 +193,10 @@ const host = new SessionViewHost({
       refTreeView.clearSelection(); store.resetForReload();
     }
     try {
-      store.repoInfo = await ctx.git.repo(projectId);
+      store.repoInfo = await git.repo(projectId);
       if (host.isStale(token)) return "other";
     } catch (err) {
       if (host.isStale(token)) return "other";
-      if (isNotGrantedError(err)) return "unauthorized";
       host.stopWatch();
       if (isNotGitRepoError(err)) { host.setMode("not-repo"); overlayStage.replaceChildren(buildNotRepoView()); }
       else showGitError("读取 Git 信息失败", err);
@@ -212,7 +212,6 @@ const host = new SessionViewHost({
       if (!okWt || host.isStale(token)) return "other";
     } catch (err) {
       if (host.isStale(token)) return "other";
-      if (isNotGrantedError(err)) return "unauthorized";
       showGitError("读取 Git 状态失败", err);
       return "other";
     }
@@ -251,7 +250,7 @@ const host = new SessionViewHost({
   },
 });
 
-const store = new GitDataStore(ctx, () => host.project);
+const store = new GitDataStore(git, () => host.project);
 const sessionBucket = new PersistedBucket(ctx, GIT_VIEW_STATE_KEY, host.session, parseGitSessionState);
 const refExpandedBucket = new PersistedBucket(ctx, GIT_REF_EXPANDED_KEY, host.project, parseRefExpandedList);
 const layoutBucket = new PersistedBucket(ctx, GIT_LAYOUT_STATE_KEY, host.project, parseGitLayoutState);
@@ -284,11 +283,13 @@ const writeHooks = {
   onBusyChange: () => { renderRefTree(true); syncToolbar(); },
 };
 const runUpdate = async (branches: readonly string[]) => statusBar.showFeedback(await store.runUpdateBranches(branches, writeHooks));
-const runPush = async (branch: string) => statusBar.showFeedback(await store.runPushBranch(branch, writeHooks));
+const pushLifetime = new AbortController();
+const runPush = async (branch: string) =>
+  statusBar.showFeedback(await store.runPushBranch(branch, writeHooks, (preview) => confirmPush(preview, pushLifetime.signal)));
 function openRefContextMenu(ev: RefContextMenuEvent): void {
   showRefTreeContextMenu({
     menu: contextMenu, ev, currentLocalBranch: currentLocalBranchName(), isViewingForeign: Boolean(store.viewingTarget),
-    canBrowseHistory: store.canUseBranchHistory, canWrite: store.canWrite, isSubdir: Boolean(store.repoInfo?.subdir),
+    canBrowseHistory: true, canWrite: store.canWrite, isSubdir: Boolean(store.repoInfo?.subdir),
     onAction: (action, row) => dispatchRefMenuAction(action, row, {
       switchTarget: (t) => void switchHistoryTarget(t), selectStash,
       runUpdate: (b) => void runUpdate(b), runPush: (b) => void runPush(b),
@@ -322,7 +323,7 @@ function selectStash(stash: WorkspaceStash): void {
 }
 
 async function jumpToCommitBranch(branchName: string): Promise<void> {
-  if (!store.canUseBranchHistory) return;
+
   const hit = resolveCommitBranchClick(branchName, store.refs);
   if (layoutState.refsCollapsed) { layoutState = { ...layoutState, refsCollapsed: false }; applyPaneSizes(); saveLayout(); }
   await switchHistoryTarget(hit.target);
@@ -374,14 +375,14 @@ function syncLayout(): void {
 
 function renderRefTree(preserveScroll: boolean): void {
   const viewingRowId = resolveViewingRowId({
-    canUse110: store.canUseBranchHistory, target: store.viewingTarget, selectedStash,
+    canUse110: true, target: store.viewingTarget, selectedStash,
     refs: store.refs, worktrees: store.worktrees, onHistoryTab: true,
   });
   refTreeView.update({
     isSubdir: Boolean(store.repoInfo?.subdir), refs: store.refs, worktrees: store.worktrees, stashes: store.stashes,
     currentBranchLabel: store.branchInfo.label, viewingRowId,
-    viewingIsCurrent: store.canUseBranchHistory && !store.viewingTarget && !selectedStash,
-    canBrowseRefs: store.canUseBranchHistory, busyBranches: store.busyBranches,
+    viewingIsCurrent: !store.viewingTarget && !selectedStash,
+    canBrowseRefs: true, busyBranches: store.busyBranches,
     ...(store.refsError ? { refsError: store.refsError } : {}),
     ...(store.wtError ? { wtError: store.wtError } : {}),
     ...(store.stashError ? { stashError: store.stashError } : {}),
@@ -436,9 +437,7 @@ const refreshCoalescer = new GitRefreshCoalescer(async (flags) => {
     if (flags.shared) tasks.push(store.fetchSharedState(host.project, Math.max(LOG_PAGE_SIZE, store.commits.length)));
     await Promise.all(tasks);
     renderAll(true);
-  } catch (err) {
-    if (isNotGrantedError(err)) host.showUnauthorized();
-  }
+  } catch { /* 下一次失效通知或手动刷新时重试。 */ }
 });
 
 const onKeyDown = (ev: KeyboardEvent) => {
@@ -457,7 +456,9 @@ const stopSize = observeSize(app, ctx, ({ width, height }) => {
   syncLayout();
 });
 
-ctx.onDispose?.(() => {
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  pushLifetime.abort();
   refreshCoalescer.cancel(); stopSize(); contextMenu.dispose();
   sessionBucket.dispose(); refExpandedBucket.dispose(); layoutBucket.dispose();
   commitListView.dispose(); refTreeView.dispose(); inspectorView.dispose();

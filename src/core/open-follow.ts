@@ -28,7 +28,7 @@ export const pauseFollowOnInteraction = (s: FollowState): FollowState =>
 export const shouldAcceptOpen = (event: OpenEvent, follow: FollowState): boolean =>
   event.source !== "follow" || (follow.enabled && !follow.paused);
 
-/** 加载期或未授权期暂存打开事件，连续到来只保留最后一个。 */
+/** 加载期暂存打开事件，连续到来只保留最后一个。 */
 export class OpenQueue {
   private pending: OpenEvent | null = null;
   enqueue(event: OpenEvent): void { this.pending = event; }

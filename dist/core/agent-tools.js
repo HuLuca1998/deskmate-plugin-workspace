@@ -48,6 +48,7 @@ export class SessionViewRegistry {
             return git;
         return preview ?? git ?? tree;
     }
+    clear() { this.sessions.clear(); }
     size() { return this.sessions.size; }
     prune() {
         if (this.sessions.size <= MAX_PERSISTED_SESSIONS)
@@ -62,8 +63,6 @@ const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const NO_PROJECT = "Not called from a Deskmate conversation, so there is no project to open this in. Ask the owner to open it from a conversation.";
 function failure(err) {
     const e = err;
-    if (e?.code === 40303)
-        return "The owner has not allowed the Workspace plugin to read this project yet. Ask them to open any Workspace view in this conversation and allow read-only access, then try again.";
     if (e?.code === 40001)
         return "That target is not valid for this project (a path outside the project root, or a malformed value), so it cannot be shown.";
     return `Could not open it: ${e?.message ?? String(err)}`;

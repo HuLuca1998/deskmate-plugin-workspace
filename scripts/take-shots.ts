@@ -2,7 +2,7 @@
  * 无头全场景截图与性能压测脚本（Playwright，第二轮 GoLand 分支管理版）：
  * - 新版面矩阵：深浅 × (1200×260、1400×360、900×220、420×640) + 1200×160；
  * - 交互与状态：分支右键菜单（含不改正在看分支断言）、多选分支与多选提交、写操作全部反馈态、
- *   200 文件目录树、点选其他分支历史、未提交改动、宿主 1.9 降级与未授 gitWrite 态、文件树/预览回归图；
+ *   200 文件目录树、点选其他分支历史、未提交改动、推送确认、文件树/预览回归图；
  * - 性能压测：2000 条分支引用树滚动、1000 条提交列表滚动、5 万文件树滚动帧间隔。
  */
 import fs from "node:fs";
@@ -69,7 +69,7 @@ const firstCommitOid = fixture.git.log[0]?.oid ?? "b76f6453295f576c2f088d159b522
 // 1. 文件树与预览回归验证（确保未带坏）
 for (const theme of ["dark", "light"] as const) {
   await withPage(async (page) => {
-    await page.goto(`${baseUrl}?view=tree&theme=${theme}&auth=granted&embed=1`);
+    await page.goto(`${baseUrl}?view=tree&theme=${theme}&embed=1`);
     await waitFrameReady(page, ".tree-row");
     await page.evaluate((p: string) => {
       (window as any).__DESKMATE_DEV_BROADCAST__("active-file", {
@@ -81,7 +81,7 @@ for (const theme of ["dark", "light"] as const) {
   }, { width: 240, height: 640 });
 
   await withPage(async (page) => {
-    await page.goto(`${baseUrl}?view=preview&theme=${theme}&auth=granted&embed=1`);
+    await page.goto(`${baseUrl}?view=preview&theme=${theme}&embed=1`);
     await waitFrameReady(page, ".state-card");
     await triggerOpen(page, {
       target: { kind: "gitDiff", project: "deskmate", path: "server/src/plugins/sdk-types.ts", commit: firstCommitOid },
@@ -97,7 +97,7 @@ for (const theme of ["dark", "light"] as const) {
 for (const theme of ["dark", "light"] as const) {
   for (const [width, height] of [[1200, 260], [1400, 360], [900, 220], [420, 640]] as const) {
     await withPage(async (page) => {
-      await page.goto(`${baseUrl}?view=git&theme=${theme}&auth=granted&conflict=1&embed=1`);
+      await page.goto(`${baseUrl}?view=git&theme=${theme}&conflict=1&embed=1`);
       const fl = await waitFrameReady(page, ".commit-trow");
       if (width >= 900) await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
       await page.waitForTimeout(220);
@@ -109,7 +109,7 @@ for (const theme of ["dark", "light"] as const) {
 // 2b. 点选其他分支历史（展示「分支: design/assets ×」小牌 + 独有提交圆点 + 目录文件树）+ 窄屏分支切历史
 for (const theme of ["dark", "light"] as const) {
   await withPage(async (page) => {
-    await page.goto(`${baseUrl}?view=git&theme=${theme}&auth=granted&embed=1`);
+    await page.goto(`${baseUrl}?view=git&theme=${theme}&embed=1`);
     const fl = await waitFrameReady(page, ".ref-row");
     const cf = await childFrameOf(page);
     await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.setRefFilter("design/assets"));
@@ -125,7 +125,7 @@ for (const theme of ["dark", "light"] as const) {
 
 // 2c. 未提交改动行（点击提交列表顶部的「未提交的改动」行，右栏展示改动列表）
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&conflict=1&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&conflict=1&embed=1`);
   const fl = await waitFrameReady(page, ".is-changes-row");
   await fl.locator(".is-changes-row").click();
   await fl.locator(".change-row").first().waitFor({ state: "visible", timeout: 5_000 });
@@ -135,7 +135,7 @@ await withPage(async (page) => {
 
 // 2d. 200 文件提交目录树（虚拟 DOM 预算核验）+ 展开全部
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".commit-trow");
   await fl.locator(".commit-trow[role='option']").nth(1).click();
   await fl.locator(".cfile-row").first().waitFor({ state: "visible", timeout: 5_000 });
@@ -151,7 +151,7 @@ await withPage(async (page) => {
 
 // 2e. 提交详情多行正文 + 60 个分支列表（收起态 & 点击「全部显示」展开态 + 点击分支定位跳转）
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".commit-msg-body");
   await fl.locator(".commit-branches-toggle").waitFor({ state: "visible", timeout: 5_000 });
   const collapsedLinks = await fl.locator(".commit-branch-link").count();
@@ -187,7 +187,7 @@ await withPage(async (page) => {
 
 // 3. 右键菜单开着（本地分支右键：验证查看/更新/推送… 且不改变 viewingRef）
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".ref-row.is-branch");
   const cf = await childFrameOf(page);
   const beforeViewing = await cf.evaluate(() => (window as any).__WORKSPACE_METRICS__().viewingRef);
@@ -207,7 +207,7 @@ await withPage(async (page) => {
 
 // 4. 多选：多选分支 + 右键批量更新（无推送项）；多选提交（右栏显示「已选中 N 个提交」）
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".ref-row.is-branch");
   const cf = await childFrameOf(page);
   await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.expandRefs());
@@ -227,7 +227,7 @@ await withPage(async (page) => {
 }, { width: 1200, height: 320 });
 
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".commit-trow[role='option']");
   const cf = await childFrameOf(page);
   const oids = fixture.git.log.slice(0, 3).map((c: { oid: string }) => c.oid);
@@ -241,7 +241,7 @@ await withPage(async (page) => {
 
 // 5. 写操作反馈全结果核验 + 截图（更新成功含自动刷新、分叉、42206、强制推送、远端拒绝等）
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);
   const fl = await waitFrameReady(page, ".ref-row.is-branch");
   const cf = await childFrameOf(page);
 
@@ -252,10 +252,23 @@ await withPage(async (page) => {
     shotName?: string,
   ) => {
     await page.evaluate((c: Record<string, string>) => (window as any).__DESKMATE_DEV_SET_WRITE_RESULT__(c), cfg);
-    await cf.evaluate(async (act: string) => {
-      if (act === "update") await (window as any).__GIT_TEST_CTRL__.triggerUpdate(["main"]);
-      else await (window as any).__GIT_TEST_CTRL__.triggerPush("main");
-    }, action);
+    if (action === "update") {
+      await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.triggerUpdate(["main"]));
+    } else {
+      const submitted = cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.triggerPush("main"));
+      if (cfg.pushResult !== "upToDate") {
+        const dialog = fl.locator(".push-dialog[open]");
+        await dialog.waitFor({ state: "visible" });
+        if (cfg.pushResult === "forced") {
+          await dialog.getByLabel("更多推送选项").click();
+          await dialog.getByRole("button", { name: "强制推送", exact: true }).click();
+          await dialog.getByRole("button", { name: "确认强制推送", exact: true }).click();
+        } else {
+          await dialog.getByRole("button", { name: cfg.pushResult === "cancelled" ? "取消" : "推送", exact: true }).click();
+        }
+      }
+      await submitted;
+    }
     await fl.locator(".git-status-bar").waitFor({ state: "visible", timeout: 5_000 });
     const txt = (await fl.locator(".git-status-bar").innerText()).trim();
     if (!txt.includes(expectSubstr)) {
@@ -278,7 +291,6 @@ await withPage(async (page) => {
   await checkFeedback({ updateResult: "diverged" }, "update", "两边都有新提交，没有动", "state-git-feedback-diverged.png");
   await checkFeedback({ updateResult: "noUpstream" }, "update", "没有上游");
   await checkFeedback({ updateResult: "checkedOutElsewhere" }, "update", "别的工作树正签出着它");
-  await checkFeedback({ updateResult: "40303" }, "update", "还没有「Git 写」权限");
   await checkFeedback({ updateResult: "42206" }, "update", "core.sshCommand", "state-git-feedback-42206.png");
 
   await checkFeedback({ pushResult: "pushed" }, "push", "已推送");
@@ -289,42 +301,9 @@ await withPage(async (page) => {
   await checkFeedback({ pushResult: "rejected" }, "push", "远端没收", "state-git-feedback-push-rejected.png");
 }, { width: 1200, height: 280 });
 
-// 6. 宿主 1.9 降级 + 宿主 1.10 未授予 gitWrite 时的界面验证（工具列与右键均绝无写操作项）
-await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&api=1.9&theme=dark&auth=granted&embed=1`);
-  const fl = await waitFrameReady(page, ".commit-trow[role='option']");
-  await fl.locator(".commit-files-note").waitFor({ state: "visible", timeout: 5_000 });
-  const note = await fl.locator(".commit-files-note").textContent();
-  if (note !== "还看不到") throw new Error(`Host 1.9 fallback note mismatch: ${note}`);
-  const writeBtns = await fl.locator('.rail-btn:not([hidden])[title*="更新"], .rail-btn:not([hidden])[title*="推送"]').count();
-  if (writeBtns !== 0) throw new Error(`Host 1.9 must not render write toolbar buttons, got ${writeBtns}`);
-  const bodyVisible = await fl.locator(".commit-msg-body").count();
-  const branchesVisible = await fl.locator(".commit-branch-link").count();
-  if (bodyVisible !== 0 || branchesVisible !== 0) {
-    throw new Error(`Host 1.9 must not render commit body/branches, got body=${bodyVisible}, branches=${branchesVisible}`);
-  }
-  await page.waitForTimeout(160);
-  await page.screenshot({ path: path.join(shotsDir, "state-git-host19-fallback.png") });
-}, { width: 1200, height: 260 });
-
-await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&api=1.10&gitWrite=0&theme=dark&auth=granted&embed=1`);
-  const fl = await waitFrameReady(page, ".ref-row.is-branch");
-  const writeBtns = await fl.locator('.rail-btn:not([hidden])[title*="更新"], .rail-btn:not([hidden])[title*="推送"]').count();
-  if (writeBtns !== 0) throw new Error(`No-gitWrite must not render write toolbar buttons, got ${writeBtns}`);
-  await fl.locator(".ref-row.is-branch", { hasText: "main" }).first().click({ button: "right" });
-  await fl.locator(".git-ctx-menu").waitFor({ state: "visible", timeout: 5_000 });
-  const menuText = await fl.locator(".git-ctx-menu").innerText();
-  if (menuText.includes("更新") || menuText.includes("推送")) {
-    throw new Error(`No-gitWrite context menu must not show write items: ${menuText}`);
-  }
-  await page.waitForTimeout(160);
-  await page.screenshot({ path: path.join(shotsDir, "state-git-no-gitwrite.png") });
-}, { width: 1200, height: 260 });
-
 // 7. 压测 A：2000 条分支引用树滚动帧间隔
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&branches=2000&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&branches=2000&embed=1`);
   await waitFrameReady(page, ".ref-row");
   const cf = await childFrameOf(page);
   await cf.evaluate(() => (window as any).__GIT_TEST_CTRL__.setRefFilter("task-"));
@@ -360,7 +339,7 @@ await withPage(async (page) => {
 
 // 8. 压测 B：1000 条提交列表滚动帧间隔
 await withPage(async (page) => {
-  await page.goto(`${baseUrl}?view=git&theme=dark&auth=granted&commits=1000&embed=1`);
+  await page.goto(`${baseUrl}?view=git&theme=dark&commits=1000&embed=1`);
   await waitFrameReady(page, ".commit-trow[role='option']");
   await page.waitForTimeout(200);
   const commitCallsBefore = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().commit);
@@ -390,7 +369,7 @@ await withPage(async (page) => {
   });
   const commitCallsAfter = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().commit);
   if (commitCallsAfter !== commitCallsBefore) {
-    throw new Error(`Scrolling commit list triggered ctx.git.commit (${commitCallsBefore} -> ${commitCallsAfter})`);
+    throw new Error(`Scrolling commit list triggered git.commit (${commitCallsBefore} -> ${commitCallsAfter})`);
   }
   console.log(`1000-commits-scroll-bench: ${JSON.stringify(bench)}`);
   if (bench.totalRows < 1000 || bench.maxDom > 60) {

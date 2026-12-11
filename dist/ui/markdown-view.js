@@ -59,8 +59,20 @@ export function buildMarkdownDocument(opts) {
                 img.className = "md-img";
                 img.loading = "lazy";
                 img.alt = node.alt;
-                img.src = opts.resolveImageUrl(r.path);
-                img.addEventListener("error", () => fig.replaceChildren(el("span", "md-ext-img mono", `[图片无法加载: ${r.path}]`)));
+                const failed = () => {
+                    if (!opts.signal.aborted)
+                        fig.replaceChildren(el("span", "md-ext-img mono", `[图片无法加载: ${r.path}]`));
+                };
+                img.addEventListener("error", failed, { once: true });
+                void opts.resolveImageUrl(r.path).then((url) => {
+                    const release = () => URL.revokeObjectURL(url);
+                    if (opts.signal.aborted) {
+                        release();
+                        return;
+                    }
+                    opts.signal.addEventListener("abort", release, { once: true });
+                    img.src = url;
+                }).catch(failed);
                 fig.appendChild(img);
                 parent.appendChild(fig);
             }

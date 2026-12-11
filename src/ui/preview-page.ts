@@ -1,13 +1,13 @@
+import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 预览会话视图入口（preview.html）：
  * - 接收对话/树/Git 经 ctx.open 送来的 file 与 gitDiff（含工作区 Diff 与提交内 Diff）目标；
  * - 顶栏：面包屑（含提交号胶囊与一键「回当前」按钮）+ 「内容 / 改动」、Markdown「渲染 / 源码」、跟随、自动换行/刷新；
  * - 切文件时向同对话广播 active-file，并按「对话 + 视图」在 ctx.data 记住状态（LRU 50）。
  */
-import { supportsGit110 } from "../core/api-version.ts";
 import { isValidCommitOid } from "../core/branch-history.ts";
 import { clampPopoverLeft } from "../core/files-state.ts";
-import { normalizeRelPath, shortOid } from "../core/format.ts";
+import { formatApiError, normalizeRelPath, shortOid } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import {
@@ -21,13 +21,13 @@ import {
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { connect, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { el, icon, iconButton } from "./icons.ts";
-import { currentSelectionText, dismissPopover, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
+import { buildStateView, currentSelectionText, dismissPopover, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
 import { PreviewBreadcrumbs } from "./preview-crumbs.ts";
-import { loadPreview, PreviewStageView, type LoadedPreview, type MarkdownViewMode, type PreviewTab } from "./preview-stage.ts";
+import { disposeLoadedPreview, loadPreview, PreviewStageView, type LoadedPreview, type MarkdownViewMode, type PreviewTab } from "./preview-stage.ts";
 
 const NARROW_BAR_WIDTH = 420;
 const ctx: PluginContext = await connect();
-const canUseCommitDiff = supportsGit110(ctx);
+const api = createWorkspace(ctx);
 
 let settings: WorkspaceSettings = readSettings(ctx.settings.get());
 let gitStatus: ClassifiedGitStatus = classifyGitStatus(null);
@@ -115,7 +115,7 @@ const crumbs = new PreviewBreadcrumbs({
 });
 
 const stageView = new PreviewStageView({
-  resolveImageUrl: (relPath) => (host.project ? ctx.workspace.contentUrl(host.project, relPath) : ""),
+  resolveImageUrl: (relPath) => (host.project ? api.workspace.contentUrl(host.project, relPath) : Promise.reject(new Error("项目未打开"))),
   onOpenInternalFile: (relPath, line) => {
     onUserInteract();
     void openFile(relPath, { preserveScroll: false, ...(line ? { line } : {}), source: "user" });
@@ -129,10 +129,8 @@ const host = new SessionViewHost({
   viewId: "preview",
   overlayEl: overlayStage,
   emptyIcon: "code",
-  loadingTitle: "正在准备预览…",
   acceptsTarget: (t) => t.kind === "file" || t.kind === "gitDiff",
   canAcceptEvent: (ev) => shouldAcceptOpen(ev, followState),
-  pendingHint: (ev) => (ev.target.kind === "file" || ev.target.kind === "gitDiff" ? ev.target.path : undefined),
   onModeChange: (m) => {
     const ok = m === "ready";
     topbar.hidden = !ok; stageView.rootEl.hidden = !ok; overlayStage.hidden = ok;
@@ -141,14 +139,19 @@ const host = new SessionViewHost({
   },
   loadView: async (projectId, _keepSelection, token) => {
     try {
-      await ctx.workspace.stat(projectId, ["."]);
+      const [root] = await api.workspace.stat(projectId, ["."]);
+      if (root && "missing" in root) throw new Error("err.workspace.notFound");
+    } catch (error) {
       if (host.isStale(token)) return "other";
-    } catch (err) {
-      if (host.isStale(token)) return "other";
-      if (err && typeof err === "object" && ((err as { code?: number }).code === 40303 || (err as { message?: string }).message === "err.workspace.notGranted")) {
-        return "unauthorized";
-      }
+      host.setMode("error");
+      overlayStage.replaceChildren(buildStateView({
+        iconName: "alert", title: "无法打开项目",
+        desc: formatApiError(error, "请确认项目仍存在。"),
+        extra: [iconButton("refresh", "重试打开项目", () => void host.reload(false))],
+      }));
+      return "other";
     }
+    if (host.isStale(token)) return "other";
     void host.requestGitStatus(130);
     return "ready";
   },
@@ -162,7 +165,7 @@ const host = new SessionViewHost({
       const savedPath = restoredState.filePath;
       const saved = restoredState; restoredState = undefined;
       mdMode = saved.mdMode;
-      if (saved.tab === "commit-file" && saved.commitOid && canUseCommitDiff) {
+      if (saved.tab === "commit-file" && saved.commitOid) {
         await openCommitDiff(savedPath, saved.commitOid);
       } else {
         await openFile(savedPath, {
@@ -193,7 +196,7 @@ const host = new SessionViewHost({
     gitStatus = classifyGitStatus(raw);
     syncToolbar();
     if (activeTab === "diff" && currentFilePath && host.mode === "ready") {
-      void stageView.renderGitDiff(ctx, host.project, currentFilePath, gitStatus, previewAbort?.signal);
+      void stageView.renderGitDiff(api, host.project, currentFilePath, gitStatus, previewAbort?.signal);
     }
   },
   readView: () => {
@@ -239,6 +242,7 @@ function broadcastActiveFile(source?: OpenEvent["source"]): void {
 }
 
 function renderEmpty(): void {
+  disposeLoadedPreview(currentLoaded);
   currentLoaded = null; currentFilePath = null; currentCommitOid = null; activeTab = "content";
   crumbs.render(""); syncToolbar();
   stageView.renderEmpty(recentFiles, (path) => {
@@ -365,15 +369,15 @@ function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideSc
       onUserInteract();
       void openFile(currentFilePath, { preserveScroll: false, tab: "content", source: "user" });
     };
-    if (!canUseCommitDiff || !isValidCommitOid(currentCommitOid)) {
+    if (!isValidCommitOid(currentCommitOid)) {
       stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, back);
     } else {
-      void stageView.renderCommitDiff(ctx, host.project, currentFilePath, currentCommitOid, back, previewAbort?.signal);
+      void stageView.renderCommitDiff(api, host.project, currentFilePath, currentCommitOid, back, previewAbort?.signal);
     }
     return;
   }
   if (activeTab === "diff") {
-    void stageView.renderGitDiff(ctx, host.project, currentFilePath, gitStatus, previewAbort?.signal);
+    void stageView.renderGitDiff(api, host.project, currentFilePath, gitStatus, previewAbort?.signal);
     return;
   }
   stageView.renderContent(currentLoaded, {
@@ -390,6 +394,7 @@ async function openCommitDiff(rawPath: string, rawCommit: string, source?: OpenE
   previewAbort?.abort();
   previewAbort = new AbortController();
 
+  disposeLoadedPreview(currentLoaded);
   currentLoaded = null;
   currentFilePath = relPath;
   currentCommitOid = commitOid;
@@ -413,10 +418,13 @@ async function openFile(
   const ctrl = (previewAbort = new AbortController());
 
   const loaded = await loadPreview({
-    ctx, projectId: host.project, path: relPath, bustImageCache: opts.preserveScroll, signal: ctrl.signal,
+    workspace: api.workspace, projectId: host.project, path: relPath, signal: ctrl.signal,
   });
-  if (ctrl.signal.aborted || token !== previewToken || loaded.status === "aborted") return false;
-  if (loaded.status === "unauthorized") { host.showUnauthorized(); return false; }
+  if (ctrl.signal.aborted || token !== previewToken || loaded.status === "aborted") {
+    disposeLoadedPreview(loaded);
+    return false;
+  }
+  disposeLoadedPreview(currentLoaded);
 
   currentLoaded = loaded; currentFilePath = relPath; currentCommitOid = null;
   activeTab = opts.tab ?? (opts.preserveScroll ? activeTab : "content");
@@ -467,8 +475,9 @@ ctx.settings.onChange((values) => {
   if (prevWrap !== settings.wordWrap && currentFilePath) renderCurrent(true, false);
 });
 
-ctx.onDispose?.(() => {
-  previewAbort?.abort(); offQuery(); stopSize(); stateBucket.dispose();
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  previewAbort?.abort(); disposeLoadedPreview(currentLoaded); offQuery(); stopSize(); stateBucket.dispose();
   crumbs.dispose(); stageView.dispose(); closeMoreMenu(true);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeyDown);

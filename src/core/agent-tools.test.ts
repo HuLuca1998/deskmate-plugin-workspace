@@ -47,11 +47,10 @@ test("open_file：用调用来处的项目和对话，行号只收正整数，�
   assert.equal(s.opened.length, 6);
 });
 
-test("不是从对话调的不开；没授权、路径在项目外回的话告诉模型该怎么办", async () => {
+test("不是从对话调的不开；路径在项目外回的话告诉模型该怎么办", async () => {
   const s = setup();
   assert.match(String(await s.run("open_file", { path: "a.md" }, null)), /Not called from a Deskmate conversation/);
   assert.equal(s.opened.length, 0);
-  assert.match(String(await setup(undefined, { code: 40303 }).run("open_file", { path: "a.md" })), /has not allowed/);
   assert.match(String(await setup(undefined, { code: 40001 }).run("show_changes", { path: "/x" })), /outside the project root/);
   assert.match(String(await setup(undefined, new Error("boom")).run("open_file", { path: "a" })), /boom/);
 });

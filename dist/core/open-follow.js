@@ -13,7 +13,7 @@ export function toggleFollowState(state) {
 export const pauseFollowOnInteraction = (s) => s.enabled && !s.paused ? { enabled: true, paused: true } : s;
 /** user/agent 始终执行且不受暂停影响；follow 仅开启且未暂停时生效。 */
 export const shouldAcceptOpen = (event, follow) => event.source !== "follow" || (follow.enabled && !follow.paused);
-/** 加载期或未授权期暂存打开事件，连续到来只保留最后一个。 */
+/** 加载期暂存打开事件，连续到来只保留最后一个。 */
 export class OpenQueue {
     pending = null;
     enqueue(event) { this.pending = event; }

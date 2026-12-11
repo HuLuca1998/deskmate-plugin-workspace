@@ -1,7 +1,4 @@
-/**
- * Deskmate 插件接口 1.10.0 类型定义与连接桥（向后兼容 1.9 宿主）。
- * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
- */
+/** Deskmate 2.0 上下文与工作区插件的数据类型。 */
 
 export type Values = Record<string, boolean | number | string>;
 
@@ -83,7 +80,7 @@ export interface WorkspaceCommit {
   subject: string;
 }
 
-/** 一次提交的完整详情（插件接口 1.10）：含正文全文与所属分支列表。 */
+/** 一次提交的完整详情：含正文全文与所属分支列表。 */
 export interface WorkspaceCommitDetail extends WorkspaceCommit {
   body: string;
   truncated: boolean;
@@ -136,11 +133,10 @@ export interface WorkspaceProject {
 
 export interface WorkspaceApi {
   projects(): Promise<WorkspaceProject[]>;
-  request(project: string): Promise<boolean>;
   list(project: string, dir: string, opts?: { limit?: number }): Promise<WorkspaceListing>;
   stat(project: string, paths: string[]): Promise<WorkspaceStat[]>;
   read(project: string, path: string, opts?: { maxBytes?: number }): Promise<WorkspaceText>;
-  contentUrl(project: string, path: string): string;
+  contentUrl(project: string, path: string): Promise<string>;
   watch(project: string, fn: (n: WorkspaceInvalidation) => void): () => void;
 }
 
@@ -148,28 +144,49 @@ export type GitUpdateResult =
   | { status: "updated"; from: string; to: string }
   | { status: "upToDate" | "diverged" | "noUpstream" | "checkedOutElsewhere" };
 
+export const PUSH_TIMEOUT_MS = 10 * 60_000;
+
 export type GitPushResult =
   | { status: "pushed" | "forced" | "cancelled" | "stale" | "upToDate" }
   | { status: "rejected"; detail: string };
 
+export interface GitPushPreview {
+  requestId: string;
+  project: WorkspaceProject;
+  branch: string;
+  remote: string;
+  remoteBranch: string;
+  remoteOid: string | null;
+  ahead: Pick<WorkspaceCommit, "oid" | "author" | "time" | "subject">[];
+  aheadTotal: number;
+  behind: number;
+  files: WorkspaceNumstat[];
+  filesTotal: number;
+}
+
+export type GitPushPreviewResult =
+  | { status: "preview"; preview: GitPushPreview }
+  | { status: "upToDate" | "cancelled" };
+
 export interface WorkspaceGitApi {
   repo(project: string): Promise<WorkspaceRepo>;
   status(project: string): Promise<WorkspaceStatus>;
-  /** 分页读取提交历史；ref 给分支名或提交号就看它的（插件接口 1.10），不给是当前分支。 */
+  /** 分页读取提交历史；ref 给分支名或提交号就看它的，不给是当前分支。 */
   log(project: string, opts?: { limit?: number; skip?: number; ref?: string }): Promise<WorkspaceCommit[]>;
-  /** 一次提交的详情（插件接口 1.10）：说明正文全文（超 64 KiB 截断）与包含它的分支列表（最多 50 个）。 */
-  commit?(project: string, opts: { commit: string }): Promise<WorkspaceCommitDetail>;
-  /** 某次提交改了哪些文件、各增删多少行（插件接口 1.10）；commit 是 7 到 40 位小写十六进制。 */
-  commitFiles?(project: string, opts: { commit: string }): Promise<WorkspaceNumstat[]>;
+  /** 一次提交的详情：说明正文全文（超 64 KiB 截断）与包含它的分支列表（最多 50 个）。 */
+  commit(project: string, opts: { commit: string }): Promise<WorkspaceCommitDetail>;
+  /** 某次提交改了哪些文件、各增删多少行；commit 是 7 到 40 位小写十六进制。 */
+  commitFiles(project: string, opts: { commit: string }): Promise<WorkspaceNumstat[]>;
   refs(project: string): Promise<WorkspaceRef[]>;
   worktrees(project: string): Promise<WorkspaceWorktree[]>;
   stashes(project: string): Promise<WorkspaceStash[]>;
   numstat(project: string, opts?: { staged?: boolean }): Promise<WorkspaceNumstat[]>;
-  /** 更新一个本地分支（插件接口 1.10，需 gitWrite 权限）：仅快进。 */
-  update?(project: string, opts: { branch: string }): Promise<GitUpdateResult>;
-  /** 请宿主打开推送确认框（插件接口 1.10，需 gitWrite 权限）；强制推送由主人在宿主框内选择。 */
-  push?(project: string, opts: { branch: string }): Promise<GitPushResult>;
-  /** 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动（插件接口 1.10）。 */
+  /** 更新一个本地分支：仅快进。 */
+  update(project: string, opts: { branch: string }): Promise<GitUpdateResult>;
+  pushPreview(project: string, branch: string): Promise<GitPushPreviewResult>;
+  pushCancel(requestId: string): Promise<void>;
+  push(project: string, opts: { branch: string; force: boolean; requestId: string }): Promise<GitPushResult>;
+  /** 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动。 */
   diff(
     project: string,
     path: string,
@@ -177,7 +194,7 @@ export interface WorkspaceGitApi {
   ): Promise<{ patch: string; truncated: boolean }>;
 }
 
-/** 「打开」的目标（插件接口 1.8 / 1.10）：路径是项目内相对路径 */
+/** 「打开」的目标：路径是项目内相对路径 */
 export type OpenTarget =
   | { kind: "file"; project: string; path: string; line?: number }
   | { kind: "gitDiff"; project: string; path: string; commit?: string }
@@ -194,7 +211,7 @@ export interface ToolCallInfo {
   origin?: { session: string; project: string };
 }
 
-/** 对话工作台里的视图页面：自己是哪个视图、属于哪个对话和项目（插件接口 1.9） */
+/** 对话工作台里的视图页面：自己是哪个视图、属于哪个对话和项目 */
 export interface ViewContext {
   id: string;
   session: string;
@@ -210,68 +227,79 @@ export interface PluginToolSpec {
   run(args: Record<string, unknown>, call: ToolCallInfo): unknown;
 }
 
-export interface PluginContext {
-  /** 只有会话插件的视图页面有；后台、设置页里是 undefined */
-  view?: ViewContext | undefined;
-  /** 请宿主把目标开到对应对话的工作台视图里；file、gitDiff 的 path 可给项目根里的绝对路径，回来的是转好的目标 */
-  open(target: OpenTarget, opts?: { session?: string; source?: "agent" | "follow" }): Promise<OpenTarget>;
-  /** 只在页面里有：宿主交来要打开的目标 */
-  onOpen(fn: (event: OpenEvent) => void): () => void;
-  tools: { register(tools: PluginToolSpec[]): Promise<void> };
-  broadcast(topic: string, data: unknown): Promise<void>;
-  onMessage(topic: string, fn: (data: unknown) => void): () => void;
+type Unsubscribe = () => void;
+
+interface Store {
+  onChange(fn: (key: string | null) => void): Unsubscribe;
+  get(): Promise<Record<string, unknown>>;
+  save(value: Record<string, unknown>): Promise<void>;
+  read(key: string): Promise<unknown>;
+  write(key: string, value: unknown): Promise<void>;
+}
+
+interface SharedContext {
   id: string;
   apiVersion: string;
-  api?: {
-    version: string;
-    granted: {
-      hosts: string[];
-      media: boolean;
-      pet: boolean;
-      systemMonitor: boolean;
-      tools: boolean;
-      workspace: { files: boolean; git: boolean; gitWrite?: boolean };
-    };
+  broadcast(topic: string, data: unknown): Promise<void>;
+  onMessage(topic: string, fn: (data: unknown) => void): Unsubscribe;
+  settings: {
+    get(): Values;
+    set(key: string, value: boolean | number | string): Promise<Values>;
+    onChange(fn: (values: Values) => void): Unsubscribe;
   };
-  workspace: WorkspaceApi;
-  git: WorkspaceGitApi;
+  data: Store;
+  cache: Store & { clear(): Promise<void>; onCleared(fn: () => void): Unsubscribe };
+  desktop: { open(card: string): Promise<void>; close(card: string): Promise<void> };
+  media: {
+    now(): Promise<unknown>;
+    control(action: "play" | "pause" | "toggle" | "next" | "previous"): Promise<void>;
+    seek(positionMs: number): Promise<void>;
+    positionAt(np: { positionMs: number; atMs: number; rate: number; durationMs?: number }, at?: number): number;
+    onChange(fn: (np: unknown, available: boolean) => void): Unsubscribe;
+  };
+}
+
+export interface PluginContext extends SharedContext {
+  view?: ViewContext | undefined;
+  call<T = unknown>(method: string, params?: unknown): Promise<T>;
+  open(target: OpenTarget, opts?: { session?: string }): Promise<OpenTarget>;
+  onOpen(fn: (event: OpenEvent) => void): Unsubscribe;
   ui: {
     visible(): boolean;
     frame(): Frame | undefined;
-    onVisibility(fn: (visible: boolean) => void): () => void;
-    onFrame(fn: (frame: Frame) => void): () => void;
+    onVisibility(fn: (visible: boolean) => void): Unsubscribe;
+    onFrame(fn: (frame: Frame) => void): Unsubscribe;
   };
-  settings: {
-    get(): Values;
-    set?(key: string, value: boolean | number | string): Promise<Values>;
-    onChange(fn: (values: Values) => void): () => void;
-  };
-  data: {
-    onChange?(fn: (key: string | null) => void): () => void;
-    get(): Promise<Record<string, unknown>>;
-    save(value: Record<string, unknown>): Promise<void>;
-    read(key: string): Promise<unknown>;
-    write(key: string, value: unknown): Promise<void>;
-  };
-  cache?: {
-    onCleared(fn: () => void): () => void;
-  };
-  onDispose?(fn: () => void | Promise<void>): () => void;
   theme(): Theme | undefined;
-  onTheme(fn: (theme: Theme) => void): () => void;
+  onTheme(fn: (theme: Theme) => void): Unsubscribe;
+}
+
+export interface BackendContext extends SharedContext {
+  dir: string;
+  dataDir: string;
+  cacheDir: string;
+  mode: "normal" | "test";
+  log(...args: unknown[]): void;
+  handle(method: string, fn: (params: unknown) => unknown): Unsubscribe;
+  projects: { list(): Promise<(WorkspaceProject & { path: string })[]> };
+  open(target: OpenTarget, opts?: { session?: string; source?: string }): Promise<OpenTarget>;
+  tools: { register(tools: PluginToolSpec[]): Promise<void> };
+  http: {
+    fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{
+      status: number; headers: Record<string, string>; body: string; url: string;
+    }>;
+  };
+  widgets: { update(widget: string, view: Record<string, unknown> | null): Promise<void> };
+  receipts: { handle(fn: (req: unknown) => unknown): Unsubscribe };
+  context: { provide(fn: (req: unknown) => unknown): Unsubscribe };
+  onPresence(fn: (presence: { open: number; visible: number }) => void): Unsubscribe;
+  onDispose(fn: () => void | Promise<void>): Unsubscribe;
 }
 
 export interface ApiLikeError {
   code?: number;
   message?: string;
   params?: Record<string, unknown>;
-}
-
-/** 宿主返回「项目未授权」（40303 / err.workspace.notGranted）。 */
-export function isNotGrantedError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as ApiLikeError;
-  return e.code === 40303 || e.message === "err.workspace.notGranted";
 }
 
 /** 宿主返回「不是 Git 仓库或位于子目录」（42205 / err.git.notRepo）。 */

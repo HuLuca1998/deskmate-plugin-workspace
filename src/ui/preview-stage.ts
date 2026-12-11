@@ -1,17 +1,18 @@
+import type { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 预览视图内容舞台（preview.html 使用）：
  * - 统一承载三种内容：文件内容（代码 / Markdown 渲染与源码 / 图片 / CSV / 兜底卡）、对 HEAD 改动（行内 Diff）、提交内文件；
  * - 空态展示一句话 + 本对话最近碰过的文件列表（无记录时只留一句话）；
  * - 切换内容与改动时不闪白、不跳动，定位行居中偏上并柔闪一次。
  */
-import { buildImageContentUrl, prepareTextPreview, type PreparedTextPreview } from "../core/files-state.ts";
+import { prepareTextPreview, type PreparedTextPreview } from "../core/files-state.ts";
 import { baseName, fileExt, formatApiError, formatBytes, isPreviewImage, parentDir } from "../core/format.ts";
 import type { ClassifiedGitStatus } from "../core/git-status.ts";
 import { sectionLabel } from "../core/git-view.ts";
 import { languageDisplayName, tokenizeLine, type LanguageId, type LineState } from "../core/highlight.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import { computeLineScrollTop, computeVisibleLines, pickGitDiffForPath } from "../core/open-follow.ts";
-import { isNotFoundError, isNotGrantedError, isTooLargeError, type PluginContext } from "../sdk/deskmate.ts";
+import { isNotFoundError, isTooLargeError, type WorkspaceApi } from "../sdk/deskmate.ts";
 import { el, icon, type IconName } from "./icons.ts";
 import { buildMarkdownDocument } from "./markdown-view.ts";
 import { buildStateView, type StateTone } from "./page-runtime.ts";
@@ -24,9 +25,9 @@ const WORD_WRAP_LINE_CAP = 4000;
 export type MarkdownViewMode = "rendered" | "source";
 export type PreviewTab = "content" | "diff" | "commit-file";
 
-export interface PreviewLoadIO { ctx: PluginContext; projectId: string; path: string; bustImageCache: boolean; signal?: AbortSignal; }
+export interface PreviewLoadIO { workspace: WorkspaceApi; projectId: string; path: string; signal?: AbortSignal; }
 export interface PreviewCallbacks {
-  resolveImageUrl: (relPath: string) => string;
+  resolveImageUrl: (relPath: string) => Promise<string>;
   onOpenInternalFile: (relPath: string, line?: number) => void;
   onScrollSettle: () => void;
   onUserInteract: () => void;
@@ -50,16 +51,16 @@ export interface Previewer<T = unknown> {
 }
 export interface InfoData { reason: "binary" | "too-large" | "missing" | "error"; path: string; size?: number; mtimeMs?: number; errorText?: string; }
 export type LoadedPreview<T = unknown> =
-  | { status: "ok"; previewer: Previewer<T>; data: T; path: string }
+  | { status: "ok"; previewer: Previewer<T>; data: T; path: string; dispose?: () => void }
   | { status: "info"; data: InfoData; path: string }
-  | { status: "unauthorized" | "aborted" };
+  | { status: "aborted" };
 
 interface TextData extends PreparedTextPreview { rawText: string; size: number; truncated: boolean; isMarkdown: boolean; }
 interface ImageData { imageUrl: string; size?: number; mtimeMs?: number; }
 
 async function readStatMeta(io: PreviewLoadIO): Promise<{ size?: number; mtimeMs?: number }> {
   try {
-    const st = (await io.ctx.workspace.stat(io.projectId, [io.path]))[0];
+    const st = (await io.workspace.stat(io.projectId, [io.path]))[0];
     if (st && !("missing" in st)) return { size: st.size, mtimeMs: st.mtimeMs };
   } catch { /* 可选元信息 */ }
   return {};
@@ -70,13 +71,12 @@ async function readTextOrInfo<T>(
 ): Promise<LoadedPreview<T>> {
   if (io.signal?.aborted) return { status: "aborted" };
   try {
-    const res = await io.ctx.workspace.read(io.projectId, io.path);
+    const res = await io.workspace.read(io.projectId, io.path);
     if (io.signal?.aborted) return { status: "aborted" };
     if (res.binary) return { status: "info", path: io.path, data: { reason: "binary", path: io.path, size: res.size, ...(await readStatMeta(io)) } };
     return { status: "ok", previewer, path: io.path, data: map(res.text, res.size, res.truncated) };
   } catch (err) {
     if (io.signal?.aborted) return { status: "aborted" };
-    if (isNotGrantedError(err)) return { status: "unauthorized" };
     if (isNotFoundError(err)) return { status: "info", path: io.path, data: { reason: "missing", path: io.path } };
     if (isTooLargeError(err)) return { status: "info", path: io.path, data: { reason: "too-large", path: io.path, ...(await readStatMeta(io)) } };
     return { status: "info", path: io.path, data: { reason: "error", path: io.path, errorText: formatApiError(err, "读取文件失败，请稍后重试。") } };
@@ -99,7 +99,14 @@ function mountTextPreview(host: HTMLElement, data: TextData, opts: PreviewMountO
   let scroller: HTMLElement | null = null, vlist: VirtualList<string> | null = null;
   let flashLine = 0, flashTimer: ReturnType<typeof setTimeout> | null = null, lastWrap = false, lastMode = "";
   const clearFlash = () => { if (flashTimer !== null) { clearTimeout(flashTimer); flashTimer = null; } };
-  const disposeBody = () => { vlist?.dispose(); vlist = null; scroller = null; };
+  let markdownAbort: AbortController | undefined;
+  const disposeBody = () => {
+    markdownAbort?.abort();
+    markdownAbort = undefined;
+    vlist?.dispose();
+    vlist = null;
+    scroller = null;
+  };
 
   const draw = (o: PreviewMountOpts, forceRebuild: boolean) => {
     o.setBanner(data.plainFallback ? "文件超过 2 MiB 或 5 万行，已退回虚拟纯文本以保持流畅。"
@@ -107,8 +114,9 @@ function mountTextPreview(host: HTMLElement, data: TextData, opts: PreviewMountO
     if (data.isMarkdown && !data.plainFallback && o.mode === "rendered") {
       disposeBody();
       const box = el("div", o.animateSwap ? "md-scroll is-swap" : "md-scroll");
+      markdownAbort = new AbortController();
       box.appendChild(buildMarkdownDocument({
-        filePath: o.path, text: data.rawText, resolveImageUrl: o.callbacks.resolveImageUrl, onOpenInternalFile: o.callbacks.onOpenInternalFile,
+        signal: markdownAbort.signal, filePath: o.path, text: data.rawText, resolveImageUrl: o.callbacks.resolveImageUrl, onOpenInternalFile: o.callbacks.onOpenInternalFile,
       }));
       host.replaceChildren(box); scroller = box; o.attachScroller(box);
       if (o.preserveScroll) box.scrollTop = o.savedScrollTop;
@@ -198,9 +206,23 @@ const imagePreviewer: Previewer<ImageData> = {
   id: "image", match: isPreviewImage, icon: "file-image", label: (p) => fileExt(p).slice(1).toUpperCase() || "图片",
   load: async (io) => {
     if (io.signal?.aborted) return { status: "aborted" };
-    const imageUrl = buildImageContentUrl(io.ctx.workspace.contentUrl(io.projectId, io.path), io.bustImageCache ? Date.now() : undefined);
-    const meta = await readStatMeta(io);
-    return io.signal?.aborted ? { status: "aborted" } : { status: "ok", previewer: imagePreviewer, path: io.path, data: { imageUrl, ...meta } };
+    try {
+      const meta = await readStatMeta(io);
+      if (io.signal?.aborted) return { status: "aborted" };
+      const imageUrl = await io.workspace.contentUrl(io.projectId, io.path);
+      if (io.signal?.aborted) {
+        URL.revokeObjectURL(imageUrl);
+        return { status: "aborted" };
+      }
+      return {
+        status: "ok", previewer: imagePreviewer, path: io.path, data: { imageUrl, ...meta },
+        dispose: () => URL.revokeObjectURL(imageUrl),
+      };
+    } catch (err) {
+      if (io.signal?.aborted) return { status: "aborted" };
+      const reason = isNotFoundError(err) ? "missing" : isTooLargeError(err) ? "too-large" : "error";
+      return { status: "info", path: io.path, data: { reason, path: io.path, errorText: formatApiError(err, "读取图片失败。") } };
+    }
   },
   mount: (host, data, opts) => {
     opts.setBanner(null);
@@ -253,6 +275,10 @@ const codePreviewer: Previewer<TextData> = {
 export const PREVIEWERS: readonly Previewer<any>[] = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];
 export const loadPreview = (io: PreviewLoadIO): Promise<LoadedPreview> =>
   (PREVIEWERS.find((p) => p.match(io.path)) ?? (codePreviewer as Previewer<any>)).load(io);
+
+export function disposeLoadedPreview(loaded: LoadedPreview | null): void {
+  if (loaded?.status === "ok") loaded.dispose?.();
+}
 
 export class PreviewStageView {
   readonly rootEl = el("section", "preview-pane");
@@ -357,7 +383,7 @@ export class PreviewStageView {
   }
 
   /** 切换至 Git 改动前先保留旧画面，待补丁就绪后一次性替换，避免闪白与抖动。 */
-  async renderGitDiff(ctx: PluginContext, projectId: string, relPath: string, gitStatus: ClassifiedGitStatus, signal?: AbortSignal): Promise<void> {
+  async renderGitDiff(api: ReturnType<typeof createWorkspace>, projectId: string, relPath: string, gitStatus: ClassifiedGitStatus, signal?: AbortSignal): Promise<void> {
     const target = pickGitDiffForPath(gitStatus, relPath);
     if (!target) {
       this.clearActive(); this.activePath = relPath; this.setBanner(null);
@@ -369,7 +395,7 @@ export class PreviewStageView {
       return;
     }
     try {
-      const res = await fetchTargetDiff(ctx, projectId, target, signal);
+      const res = await fetchTargetDiff(api, projectId, target, signal);
       if (!res || signal?.aborted) return;
       const { parsed, truncated } = res;
       this.clearActive(); this.activePath = relPath;
@@ -397,7 +423,7 @@ export class PreviewStageView {
 
   /** 第三种预览模式（宿主 ≥1.10）：某次提交里这个文件的改动，就绪后一次性替换不闪白。 */
   async renderCommitDiff(
-    ctx: PluginContext,
+    api: ReturnType<typeof createWorkspace>,
     projectId: string,
     relPath: string,
     commitOid: string,
@@ -414,7 +440,7 @@ export class PreviewStageView {
       return btn;
     };
     try {
-      const res = await fetchCommitFileDiff(ctx, projectId, relPath, commitOid, signal);
+      const res = await fetchCommitFileDiff(api, projectId, relPath, commitOid, signal);
       if (!res || signal?.aborted) return;
       const { parsed, truncated } = res;
       this.clearActive();

@@ -23,13 +23,6 @@ export function filterSiblingEntries(entries, limit = SIBLING_MENU_LIMIT) {
         truncated: visible.length > limit,
     };
 }
-/** 构造图片预览 URL；刷新时自动按是否已有查询参数拼缓存破坏时间戳。 */
-export function buildImageContentUrl(baseUrl, cacheBustTs) {
-    if (!baseUrl || cacheBustTs === undefined)
-        return baseUrl;
-    const sep = baseUrl.includes("?") ? "&" : "?";
-    return `${baseUrl}${sep}t=${cacheBustTs}`;
-}
 export const CSV_MAX_ROWS = 1000;
 /** 轻量 RFC-4180 CSV/TSV 解析（按需只保留前 maxRows 条数据行）。 */
 export function parseCsv(text, delimiter = ",", maxRows = CSV_MAX_ROWS) {

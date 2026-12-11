@@ -1,7 +1,4 @@
-/**
- * Deskmate 插件接口 1.10.0 类型定义与连接桥（向后兼容 1.9 宿主）。
- * 形状严格对齐 Deskmate 仓库 server/src/plugins/sdk-types.ts。
- */
+/** Deskmate 2.0 上下文与工作区插件的数据类型。 */
 var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
     if (typeof path === "string" && /^\.\.?\//.test(path)) {
         return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
@@ -10,13 +7,7 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
     }
     return path;
 };
-/** 宿主返回「项目未授权」（40303 / err.workspace.notGranted）。 */
-export function isNotGrantedError(err) {
-    if (!err || typeof err !== "object")
-        return false;
-    const e = err;
-    return e.code === 40303 || e.message === "err.workspace.notGranted";
-}
+export const PUSH_TIMEOUT_MS = 10 * 60_000;
 /** 宿主返回「不是 Git 仓库或位于子目录」（42205 / err.git.notRepo）。 */
 export function isNotGitRepoError(err) {
     if (!err || typeof err !== "object")

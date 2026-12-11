@@ -1,19 +1,14 @@
 {
   "id": "workspace",
   "name": "工作区",
-  "description": "会话工作台只读插件：提供文件树、代码与 Markdown 预览、Git 分支树与提交历史三个可停靠视图；对话与视图之间经统一打开与会话内消息联动。",
-  "version": "0.4.0",
+  "description": "会话工作台插件：提供文件树、代码与 Markdown 预览、Git 分支树与提交历史三个可停靠视图；对话与视图之间经统一打开与会话内消息联动。",
+  "version": "0.5.0",
   "engines": {
-    "deskmate": "^1.9"
+    "deskmate": "^2.0"
   },
   "main": "dist/main.js",
   "ui": "dist/ui",
   "permissions": {
-    "workspace": {
-      "files": "read",
-      "git": "read",
-      "gitWrite": true
-    },
     "tools": true
   },
   "contributes": {

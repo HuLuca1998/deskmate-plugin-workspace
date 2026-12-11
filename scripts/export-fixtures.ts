@@ -57,7 +57,7 @@ interface Entry {
 const listings: Record<string, { entries: Entry[]; truncated: boolean }> = {};
 const files: Record<
   string,
-  { binary: boolean; size: number; text?: string; truncated?: boolean; dataUrl?: string }
+  { binary: boolean; size: number; text?: string; truncated?: boolean; content?: { mime: string; base64: string } }
 > = {};
 
 function scanDir(rel: string, depth: number): void {
@@ -121,7 +121,7 @@ function addFile(rel: string, maxBytes = 128 * 1024): void {
     files[rel] = {
       binary: true,
       size: st.size,
-      dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+      content: { mime, base64: buf.toString("base64") },
     };
     return;
   }

@@ -33,7 +33,7 @@ export interface ViewState {
 
 export interface ToolHost {
   open(target: OpenTarget, session: string | undefined): Promise<OpenTarget>;
-  /** 项目里有没有这个文件；查不了（没授权、出错）回 undefined */
+  /** 项目里有没有这个文件；查询出错时回 undefined */
   exists(project: string, path: string): Promise<boolean | undefined>;
   /** 读取指定对话当前正在看的视图状态 */
   view(session: string | undefined): ViewState | undefined;
@@ -82,6 +82,8 @@ export class SessionViewRegistry {
     return preview ?? git ?? tree;
   }
 
+  clear(): void { this.sessions.clear(); }
+
   size(): number { return this.sessions.size; }
 
   private prune(): void {
@@ -99,8 +101,6 @@ const NO_PROJECT =
 
 function failure(err: unknown): string {
   const e = err as { code?: number; message?: string } | null;
-  if (e?.code === 40303)
-    return "The owner has not allowed the Workspace plugin to read this project yet. Ask them to open any Workspace view in this conversation and allow read-only access, then try again.";
   if (e?.code === 40001) return "That target is not valid for this project (a path outside the project root, or a malformed value), so it cannot be shown.";
   return `Could not open it: ${e?.message ?? String(err)}`;
 }

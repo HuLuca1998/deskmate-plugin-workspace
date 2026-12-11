@@ -6,20 +6,20 @@ import {
   buildConflictDiff, buildUntrackedDiff, parseUnifiedDiff, type DiffRow, type ParsedDiff,
 } from "../core/diff.ts";
 import type { SelectedDiffTarget } from "../core/git-view.ts";
-import type { PluginContext } from "../sdk/deskmate.ts";
+import type { createWorkspace } from "../sdk/workspace.ts";
 import { el } from "./icons.ts";
 
 export const DIFF_ROW_HEIGHT = 22;
 
 /** 共用 Diff 拉取与解析：自动处理未跟踪文件、普通/组合 diff 与冲突标记兜底。 */
 export async function fetchTargetDiff(
-  ctx: PluginContext,
+  api: ReturnType<typeof createWorkspace>,
   projectId: string,
   target: SelectedDiffTarget,
   signal?: AbortSignal,
 ): Promise<{ parsed: ParsedDiff; truncated: boolean } | null> {
   if (target.section === "untracked") {
-    const t = await ctx.workspace.read(projectId, target.path);
+    const t = await api.workspace.read(projectId, target.path);
     if (signal?.aborted) return null;
     return {
       parsed: t.binary
@@ -28,12 +28,12 @@ export async function fetchTargetDiff(
       truncated: !t.binary && t.truncated,
     };
   }
-  const d = await ctx.git.diff(projectId, target.path, { staged: target.section === "staged" });
+  const d = await api.git.diff(projectId, target.path, { staged: target.section === "staged" });
   if (signal?.aborted) return null;
   let parsed = parseUnifiedDiff(d.patch);
   let truncated = d.truncated;
   if (target.section === "unmerged" && parsed.empty) {
-    const t = await ctx.workspace.read(projectId, target.path);
+    const t = await api.workspace.read(projectId, target.path);
     if (signal?.aborted) return null;
     parsed = t.binary
       ? { binary: true, empty: false, additions: 0, deletions: 0, hunks: 0, rows: [] }
@@ -45,13 +45,13 @@ export async function fetchTargetDiff(
 
 /** 读取某次历史提交内单个文件的补丁（插件接口 1.10）。 */
 export async function fetchCommitFileDiff(
-  ctx: PluginContext,
+  api: ReturnType<typeof createWorkspace>,
   projectId: string,
   path: string,
   commit: string,
   signal?: AbortSignal,
 ): Promise<{ parsed: ParsedDiff; truncated: boolean } | null> {
-  const d = await ctx.git.diff(projectId, path, { commit });
+  const d = await api.git.diff(projectId, path, { commit });
   if (signal?.aborted) return null;
   return { parsed: parseUnifiedDiff(d.patch), truncated: d.truncated };
 }

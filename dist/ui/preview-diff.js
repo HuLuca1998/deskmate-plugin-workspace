@@ -6,9 +6,9 @@ import { buildConflictDiff, buildUntrackedDiff, parseUnifiedDiff, } from "../cor
 import { el } from "./icons.js";
 export const DIFF_ROW_HEIGHT = 22;
 /** 共用 Diff 拉取与解析：自动处理未跟踪文件、普通/组合 diff 与冲突标记兜底。 */
-export async function fetchTargetDiff(ctx, projectId, target, signal) {
+export async function fetchTargetDiff(api, projectId, target, signal) {
     if (target.section === "untracked") {
-        const t = await ctx.workspace.read(projectId, target.path);
+        const t = await api.workspace.read(projectId, target.path);
         if (signal?.aborted)
             return null;
         return {
@@ -18,13 +18,13 @@ export async function fetchTargetDiff(ctx, projectId, target, signal) {
             truncated: !t.binary && t.truncated,
         };
     }
-    const d = await ctx.git.diff(projectId, target.path, { staged: target.section === "staged" });
+    const d = await api.git.diff(projectId, target.path, { staged: target.section === "staged" });
     if (signal?.aborted)
         return null;
     let parsed = parseUnifiedDiff(d.patch);
     let truncated = d.truncated;
     if (target.section === "unmerged" && parsed.empty) {
-        const t = await ctx.workspace.read(projectId, target.path);
+        const t = await api.workspace.read(projectId, target.path);
         if (signal?.aborted)
             return null;
         parsed = t.binary
@@ -35,8 +35,8 @@ export async function fetchTargetDiff(ctx, projectId, target, signal) {
     return { parsed, truncated };
 }
 /** 读取某次历史提交内单个文件的补丁（插件接口 1.10）。 */
-export async function fetchCommitFileDiff(ctx, projectId, path, commit, signal) {
-    const d = await ctx.git.diff(projectId, path, { commit });
+export async function fetchCommitFileDiff(api, projectId, path, commit, signal) {
+    const d = await api.git.diff(projectId, path, { commit });
     if (signal?.aborted)
         return null;
     return { parsed: parseUnifiedDiff(d.patch), truncated: d.truncated };

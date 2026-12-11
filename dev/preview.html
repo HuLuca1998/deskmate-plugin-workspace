@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Deskmate 工作区插件 · 本地仿真预览（接口 1.9 / 1.10）</title>
+    <title>Deskmate 工作区插件 · 本地仿真预览（接口 2.0）</title>
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; }
       html, body {
@@ -75,19 +75,11 @@
   <body>
     <div class="shell" id="shell">
       <header class="host-bar">
-        <span class="host-title" id="hostTitle">Deskmate 仿宿主 1.10</span>
+        <span class="host-title" id="hostTitle">Deskmate 仿宿主 2.0</span>
         <div class="host-group" role="group" aria-label="视图切换">
           <button type="button" class="host-btn" data-view="tree">文件树</button>
           <button type="button" class="host-btn" data-view="preview">预览</button>
           <button type="button" class="host-btn" data-view="git">Git</button>
-        </div>
-        <div class="host-group" role="group" aria-label="宿主接口版本">
-          <button type="button" class="host-btn" data-api="1.10">宿主 1.10</button>
-          <button type="button" class="host-btn" data-api="1.9">宿主 1.9</button>
-        </div>
-        <div class="host-group" role="group" aria-label="Git 写权限">
-          <button type="button" class="host-btn" data-gitwrite="1">Git写:开</button>
-          <button type="button" class="host-btn" data-gitwrite="0">Git写:关</button>
         </div>
         <div class="host-group" role="group" aria-label="写操作仿真结果">
           <select id="updateResultSel" class="host-btn" title="仿真 git.update 返回">
@@ -96,7 +88,6 @@
             <option value="diverged">更新: 已分叉</option>
             <option value="noUpstream">更新: 无上游</option>
             <option value="checkedOutElsewhere">更新: 别的工作树签出</option>
-            <option value="40303">更新: 40303 没授权</option>
             <option value="42206">更新: 42206 危险配置</option>
           </select>
           <select id="pushResultSel" class="host-btn" title="仿真 git.push 返回">
@@ -106,17 +97,12 @@
             <option value="stale">推送: 已过期</option>
             <option value="upToDate">推送: 已最新</option>
             <option value="rejected">推送: 远端拒绝</option>
-            <option value="40303">推送: 40303 没授权</option>
             <option value="42206">推送: 42206 危险配置</option>
           </select>
         </div>
         <div class="host-group" role="group" aria-label="深浅主题">
           <button type="button" class="host-btn" data-scheme="dark">深色</button>
           <button type="button" class="host-btn" data-scheme="light">浅色</button>
-        </div>
-        <div class="host-group" role="group" aria-label="项目权限">
-          <button type="button" class="host-btn" data-auth="granted">已授权</button>
-          <button type="button" class="host-btn" data-auth="denied">未授权</button>
         </div>
         <div class="host-group" role="group" aria-label="触发 onOpen">
           <button type="button" class="host-btn" data-open="md">开 MD</button>
@@ -137,7 +123,7 @@
     </div>
 
     <script type="module">
-      import { createMockGit110 } from "./mock-git.js";
+      import { createMockGit } from "./mock-git.js";
 
       function buildThemeVars(scheme) {
         const dark = scheme === "dark";
@@ -186,9 +172,6 @@
       const rawView = params.get("view") || params.get("page") || "tree";
       let currentView = ["tree", "preview", "git"].includes(rawView) ? rawView : "tree";
       let currentScheme = params.get("theme") === "light" ? "light" : "dark";
-      let authMode = params.get("auth") === "denied" ? "denied" : "granted";
-      let apiMode = params.get("api") === "1.9" ? "1.9" : "1.10";
-      let gitWriteEnabled = params.get("gitWrite") !== "0";
       const sessionId = params.get("session") || "chat-demo-1";
       const projectId = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
@@ -290,7 +273,6 @@
         return { entries: stressEntriesCache, truncated: false };
       }
 
-      const grantedSet = new Set(authMode === "granted" ? [projectId, "deskmate", "stress-50k", "empty-proj"] : []);
       const dataStore = new Map();
       if (withRecent) {
         dataStore.set("viewState:preview", {
@@ -324,7 +306,7 @@
         return err;
       }
 
-      const mockGit = createMockGit110(fixture, syntheticRefs, apiErr, {
+      const mockGit = createMockGit(fixture, syntheticRefs, apiErr, {
         commitCount,
         updateResult: initUpdateResult,
         pushResult: initPushResult,
@@ -337,13 +319,10 @@
             invalidatedDirs: [], invalidatedFiles: [], dirsOnly: false,
             git: gitFlags, resyncRequired: false,
           };
-          for (const fn of set) fn(notice);
+          if (set.size) set.values().next().value(notice);
         },
       });
 
-      function ensureGranted(project) {
-        if (!grantedSet.has(project)) throw apiErr(40303, "err.workspace.notGranted", { project, cap: "files" });
-      }
 
       function hasFixtureEntry(relPath) {
         if (fixture.files[relPath]) return true;
@@ -386,28 +365,18 @@
       };
       window.__DESKMATE_DEV_NOTIFY__ = (notice) => {
         const set = watchListeners.get(notice.project);
-        if (set) for (const fn of set) fn(notice);
+        if (set) if (set.size) set.values().next().value(notice);
       };
       window.__DESKMATE_DEV_CALLS__ = () => ({ ...callCounts });
       window.__DESKMATE_DEV_SET_WRITE_RESULT__ = (cfg) => mockGit.setWriteConfig(cfg);
 
       function createMockCtx() {
         const themeObj = () => ({ scheme: currentScheme, locale: "zh-CN", vars: buildThemeVars(currentScheme) });
-        const is110 = apiMode === "1.10";
-        const hostVersion = is110 ? "1.10.0" : "1.9.0";
-        return {
+        const ctx = {
           id: "workspace",
-          apiVersion: hostVersion,
+          apiVersion: "2.0.0",
           view: { id: currentView, session: sessionId, project: projectId },
-          api: {
-            version: hostVersion,
-            granted: {
-              hosts: [], media: false, pet: false, systemMonitor: false, tools: true,
-              workspace: { files: true, git: true, ...(is110 && gitWriteEnabled ? { gitWrite: true } : {}) },
-            },
-          },
           async open(target, opts = {}) {
-            ensureGranted(target.project);
             dispatchOpen({ target, source: opts.source === "follow" ? "follow" : "user" });
             return target;
           },
@@ -430,13 +399,10 @@
             msgListeners.get(topic).add(fn);
             return () => msgListeners.get(topic)?.delete(fn);
           },
-          tools: { async register() {} },
           workspace: {
             async projects() { return [{ id: projectId, name: fixture.repoName || projectId }]; },
-            async request(project) { grantedSet.add(project); return true; },
             async list(project, dir) {
               callCounts.list++;
-              ensureGranted(project);
               if (project === "empty-proj") return { entries: [], truncated: false };
               if (project === "stress-50k") return dir === "" ? getStressEntries() : { entries: [], truncated: false };
               const hit = fixture.listings[dir];
@@ -444,7 +410,6 @@
               return hit;
             },
             async stat(project, paths) {
-              ensureGranted(project);
               return paths.map((p) => {
                 if (p === ".") return { path: ".", kind: "dir", size: 0, mtimeMs: Date.now() };
                 const f = fixture.files[p];
@@ -454,7 +419,6 @@
             },
             async read(project, p) {
               callCounts.read++;
-              ensureGranted(project);
               if (project === "stress-50k") {
                 return { binary: false, size: 160, text: `// 5 万文件压测：${p}\nexport const id = "${p}";\n`, truncated: false };
               }
@@ -468,89 +432,60 @@
               }
               throw apiErr(40408, "err.workspace.notFound", { path: p });
             },
-            contentUrl(_project, p) { return fixture.files[p]?.dataUrl || ""; },
-            watch(project, fn) {
-              if (!watchListeners.has(project)) watchListeners.set(project, new Set());
-              const set = watchListeners.get(project);
-              set.add(fn);
-              if (grantedSet.has(project)) {
-                queueMicrotask(() => {
-                  if (!set.has(fn)) return;
-                  fn({
-                    project, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
-                    dirsOnly: false, git: { worktree: false, shared: false }, resyncRequired: true,
-                  });
-                });
-              }
-              return () => set.delete(fn);
+            content(project, p) {
+              const file = fixture.files[p];
+              if (file?.content) return file.content;
+              const parsed = /^data:([^;]+);base64,(.+)$/.exec(file?.dataUrl || "");
+              if (parsed) return { mime: parsed[1], base64: parsed[2] };
+              throw apiErr(40408, "err.workspace.notFound", { path: p });
             },
           },
           git: {
             async repo(project) {
-              ensureGranted(project);
               if (project === "stress-50k" || project === "empty-proj") throw apiErr(42205, "err.git.notRepo");
               return fixture.git.repo;
             },
             async status(project) {
               callCounts.status++;
-              ensureGranted(project);
               if (failMode === "status") throw apiErr(50211, "err.git.failed", { detail: "fatal: index.lock exists" });
               return project === "stress-50k" ? { branch: { head: "bench" }, files: [] } : fixture.git.status;
             },
             async log(project, opts = {}) {
               callCounts.log++;
-              ensureGranted(project);
-              if (opts.ref !== undefined && !is110) {
-                throw apiErr(40001, "err.request.badJson", { field: "ref" });
-              }
               const skip = opts.skip ?? 0;
               const list = mockGit.resolveLog(opts.ref);
               // 压测模式（?commits=1000）首屏返回全量，便于直接测量 1000 条提交虚拟滚动帧间隔
               if (commitCount >= 1000 && skip === 0 && !opts.ref) return list;
               return list.slice(skip, skip + (opts.limit ?? 50));
             },
-            ...(is110
-              ? {
-                  async commit(project, opts) {
-                    callCounts.commit++;
-                    ensureGranted(project);
-                    return mockGit.resolveCommitDetail(opts?.commit);
-                  },
-                  async commitFiles(project, opts) {
-                    callCounts.commitFiles++;
-                    ensureGranted(project);
-                    return mockGit.resolveCommitFiles(opts?.commit);
-                  },
-                  async update(project, opts) {
-                    callCounts.update++;
-                    ensureGranted(project);
-                    if (!gitWriteEnabled) throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
-                    return mockGit.runUpdate(opts?.branch);
-                  },
-                  async push(project, opts) {
-                    callCounts.push++;
-                    ensureGranted(project);
-                    if (!gitWriteEnabled) throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
-                    return mockGit.runPush(opts?.branch);
-                  },
-                }
-              : {}),
+            async commit(project, opts) {
+              callCounts.commit++;
+              return mockGit.resolveCommitDetail(opts?.commit);
+            },
+            async commitFiles(project, opts) {
+              callCounts.commitFiles++;
+              return mockGit.resolveCommitFiles(opts?.commit);
+            },
+            async update(project, opts) {
+              callCounts.update++;
+              return mockGit.runUpdate(opts?.branch);
+            },
+            async push(project, opts) {
+              callCounts.push++;
+              return mockGit.runPush(opts?.branch, opts?.force);
+            },
+            async worktrees() { return mockGit.worktrees; },
+            async stashes() { return mockGit.stashes; },
             async refs(project) {
               callCounts.refs++;
-              ensureGranted(project);
               return mockGit.refs;
             },
-            async worktrees(project) { ensureGranted(project); return mockGit.worktrees; },
-            async stashes(project) { ensureGranted(project); return mockGit.stashes; },
             async numstat(project, opts = {}) {
-              ensureGranted(project);
               return opts.staged ? fixture.git.stagedNumstat : fixture.git.unstagedNumstat;
             },
             async diff(project, p, opts = {}) {
               callCounts.diff++;
-              ensureGranted(project);
               if (opts.commit !== undefined) {
-                if (!is110) throw apiErr(40001, "err.request.badJson", { field: "commit" });
                 return mockGit.resolveCommitDiff(p, opts.commit);
               }
               return fixture.git.diffs[`${opts.staged ? "staged" : "unstaged"}:${p}`] || { patch: "", truncated: false };
@@ -585,9 +520,59 @@
               for (const fn of dataListeners) fn(k);
             },
           },
-          onDispose: () => () => {},
           theme: themeObj,
           onTheme(fn) { themeListeners.add(fn); return () => themeListeners.delete(fn); },
+        };
+        const { workspace, git, ...page } = ctx;
+        const subscriptions = new Map();
+        const plans = new Map();
+        const handlers = {
+          "workspace.projects": () => workspace.projects(),
+          "workspace.list": (r) => workspace.list(r.project, r.dir),
+          "workspace.stat": (r) => workspace.stat(r.project, r.paths),
+          "workspace.read": (r) => workspace.read(r.project, r.path),
+          "workspace.content": (r) => workspace.content(r.project, r.path),
+          "workspace.watch": ({ project, subscription }) => {
+            if (!watchListeners.has(project)) watchListeners.set(project, new Map());
+            const set = watchListeners.get(project);
+            const notify = (notice) => window.__DESKMATE_DEV_BROADCAST__("workspace.changed", notice);
+            set.set(subscription, notify);
+            subscriptions.set(subscription, () => set.delete(subscription));
+          },
+          "workspace.unwatch": ({ subscription }) => {
+            subscriptions.get(subscription)?.();
+            subscriptions.delete(subscription);
+          },
+          "git.diff": (r) => git.diff(r.project, r.path, r),
+          "git.pushPreview": ({ project, branch }) => {
+            const result = mockGit.previewPush(branch);
+            if (result.status !== "preview") return result;
+            const requestId = crypto.randomUUID();
+            plans.set(requestId, { project, branch });
+            return { status: "preview", preview: {
+              ...result.preview, project: { id: project, name: fixture.repoName || project }, requestId,
+            } };
+          },
+          "git.pushCancel": ({ requestId }) => plans.delete(requestId),
+          "git.push": (r) => {
+            const plan = plans.get(r.requestId);
+            if (plan?.project !== r.project || plan?.branch !== r.branch) return { status: "stale" };
+            plans.delete(r.requestId);
+            return git.push(r.project, r);
+          },
+        };
+        for (const name of ["repo", "status", "log", "commit", "commitFiles", "refs", "worktrees", "stashes", "numstat", "update"]) {
+          handlers[`git.${name}`] = (r) => git[name](r.project, r);
+        }
+        return {
+          ...page,
+          async call(method, params) {
+            try {
+              return await handlers[method](params);
+            } catch (err) {
+              return { workspaceError: { code: err.code ?? 50000, message: err.message, params: err.params } };
+            }
+          },
         };
       }
 
@@ -606,18 +591,14 @@
           const t = applyThemeToDoc(frame.contentDocument, currentScheme);
           for (const fn of themeListeners) fn(t);
         }
-        document.getElementById("hostTitle").textContent = `Deskmate 仿宿主 ${apiMode}`;
         document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("is-on", b.dataset.view === currentView));
-        document.querySelectorAll("[data-api]").forEach((b) => b.classList.toggle("is-on", b.dataset.api === apiMode));
-        document.querySelectorAll("[data-gitwrite]").forEach((b) => b.classList.toggle("is-on", b.dataset.gitwrite === (gitWriteEnabled ? "1" : "0")));
         document.querySelectorAll("[data-scheme]").forEach((b) => b.classList.toggle("is-on", b.dataset.scheme === currentScheme));
-        document.querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("is-on", b.dataset.auth === authMode));
       }
 
       let loadSeq = 0;
       async function loadPage() {
         const seq = ++loadSeq;
-        themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear(); watchListeners.clear();
+        themeListeners.clear(); settingsListeners.clear(); dataListeners.clear(); openListeners.clear(); visListeners.clear(); watchListeners.clear(); msgListeners.clear();
         const pageUrl = new URL(`../dist/ui/${currentView}.html?view=${encodeURIComponent(currentView)}&session=${encodeURIComponent(sessionId)}&project=${encodeURIComponent(projectId)}`, location.href);
         const rawHtml = await fetch(`${pageUrl.origin}${pageUrl.pathname}?t=${Date.now()}`).then((r) => r.text());
         if (seq !== loadSeq) return;
@@ -641,18 +622,11 @@
       }
 
       document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { currentView = b.dataset.view; syncHostUI(); loadPage(); }));
-      document.querySelectorAll("[data-api]").forEach((b) => b.addEventListener("click", () => { apiMode = b.dataset.api; syncHostUI(); loadPage(); }));
-      document.querySelectorAll("[data-gitwrite]").forEach((b) => b.addEventListener("click", () => { gitWriteEnabled = b.dataset.gitwrite === "1"; syncHostUI(); loadPage(); }));
       const updSel = document.getElementById("updateResultSel");
       const pushSel = document.getElementById("pushResultSel");
       if (updSel) { updSel.value = initUpdateResult; updSel.addEventListener("change", () => mockGit.setWriteConfig({ updateResult: updSel.value })); }
       if (pushSel) { pushSel.value = initPushResult; pushSel.addEventListener("change", () => mockGit.setWriteConfig({ pushResult: pushSel.value })); }
       document.querySelectorAll("[data-scheme]").forEach((b) => b.addEventListener("click", () => { currentScheme = b.dataset.scheme; syncHostUI(); }));
-      document.querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => {
-        authMode = b.dataset.auth; grantedSet.clear();
-        if (authMode === "granted") { grantedSet.add(projectId); grantedSet.add("deskmate"); grantedSet.add("stress-50k"); }
-        syncHostUI(); loadPage();
-      }));
 
       document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
         const kind = b.dataset.open;

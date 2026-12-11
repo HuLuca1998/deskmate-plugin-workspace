@@ -1,8 +1,7 @@
 /**
  * Git 分支右键菜单构建与写操作（update / push）结果文案映射（纯函数，无 DOM 依赖）：
- * - 宿主不到 1.10 或未授予 gitWrite 时，菜单中绝不出现写操作项（不置灰占位）；
  * - 右键多选本地分支时仅提供批量「更新」，「推送…」仅在单选本地分支时出现；
- * - 所有结果与错误（含 40303 gitWrite 未授权、42206 危险仓库配置项）统一译为清晰自然中文。
+ * - 所有结果与错误（含 42206 危险仓库配置项）统一译为清晰自然中文。
  */
 import type {
   ApiLikeError,
@@ -145,7 +144,7 @@ export function buildRefContextMenu(input: BuildRefMenuInput): RefMenuItem[] {
   return items;
 }
 
-/** 将 ctx.git.update 的返回结果转为自然中文反馈。 */
+/** 将 git.update 的返回结果转为自然中文反馈。 */
 export function formatUpdateResult(branch: string, res: GitUpdateResult): GitActionFeedback {
   switch (res.status) {
     case "updated":
@@ -164,7 +163,7 @@ export function formatUpdateResult(branch: string, res: GitUpdateResult): GitAct
   }
 }
 
-/** 将 ctx.git.push 的返回结果转为自然中文反馈。 */
+/** 将 git.push 的返回结果转为自然中文反馈。 */
 export function formatPushResult(branch: string, res: GitPushResult): GitActionFeedback {
   switch (res.status) {
     case "pushed":
@@ -182,20 +181,10 @@ export function formatPushResult(branch: string, res: GitPushResult): GitActionF
   }
 }
 
-/** 识别 Git 写操作专属错误（40303 gitWrite 未授权、42206 危险仓库配置项）及其他错误。 */
+/** 识别 Git 写操作专属错误（42206 危险仓库配置项）及其他错误。 */
 export function formatGitWriteError(branch: string, err: unknown): GitActionFeedback {
   if (err && typeof err === "object") {
     const e = err as ApiLikeError;
-    if (e.code === 40303 || e.message === "err.workspace.notGranted") {
-      const cap = typeof e.params?.cap === "string" ? e.params.cap : "";
-      if (cap === "gitWrite") {
-        return {
-          tone: "warn",
-          text: `${branch}：还没有「Git 写」权限，请在授权卡中同意后再试`,
-        };
-      }
-      return { tone: "warn", text: `${branch}：当前项目尚未授权访问，请先允许权限` };
-    }
     if (e.code === 42206 || e.message === "err.git.unsafeConfig") {
       const key = typeof e.params?.key === "string" && e.params.key.trim() ? e.params.key.trim() : "未知配置项";
       return {

@@ -1,7 +1,8 @@
 import { shouldStartWatch } from "../core/git-view.js";
 import { OpenQueue } from "../core/open-follow.js";
 import { GIT_STATUS_TOPIC, parseSessionGitStatus, readLruEntry, VIEW_REPORT_TOPIC, writeLruEntry, } from "../core/session-state.js";
-import { el, icon, iconButton } from "./icons.js";
+import { createWorkspace } from "../sdk/workspace.js";
+import { el, icon } from "./icons.js";
 /** 退场动效清理：给弹层加 .is-closing（进场 × 0.6、ease-in），动画结束后移除节点。 */
 export function dismissPopover(pop) {
     if (!pop || !pop.isConnected)
@@ -19,7 +20,7 @@ export function dismissPopover(pop) {
     pop.addEventListener("animationend", finish, { once: true });
     setTimeout(finish, 220);
 }
-/** 统一状态卡语言：空态、加载态、未授权态、缺失/出错态共用一套排版与语义徽标。 */
+/** 统一状态卡语言：空态、加载态、缺失/出错态共用一套排版与语义徽标。 */
 export function buildStateView(opts) {
     const tone = opts.tone ?? "neutral";
     const wrap = el("div", "state-center");
@@ -50,54 +51,7 @@ export function buildStateView(opts) {
     wrap.appendChild(card);
     return wrap;
 }
-/** 统一未授权卡：展示只读范围与圆钮，窄宽（200px）与低高（160px）均自适应不裁切。 */
-export function buildAuthGate(opts) {
-    const caps = el("div", "auth-caps");
-    for (const [ic, label] of [["folder", "文件只读"], ["git-branch", "Git 只读"]]) {
-        const pill = el("span", "auth-cap-pill");
-        pill.append(icon(ic, "ic-xs"), document.createTextNode(label));
-        caps.appendChild(pill);
-    }
-    const feedback = el("p", "auth-feedback");
-    feedback.hidden = true;
-    const idleLabel = "允许「工作区」只读访问当前项目";
-    const btn = iconButton("lock-open", idleLabel, () => {
-        btn.disabled = true;
-        btn.title = "等待你在授权卡中确认…";
-        btn.setAttribute("aria-label", "等待你在授权卡中确认");
-        feedback.className = "auth-feedback is-pending";
-        feedback.textContent = "已发起授权请求，等待你点头…";
-        feedback.hidden = false;
-        void opts.onRequest().then((granted) => {
-            if (granted)
-                return;
-            btn.disabled = false;
-            btn.title = idleLabel;
-            btn.setAttribute("aria-label", idleLabel);
-            feedback.className = "auth-feedback";
-            feedback.textContent = "本次未获授权（若刚拒绝过，系统会有 10 分钟冷却期）。";
-        }).catch(() => {
-            btn.disabled = false;
-            btn.title = idleLabel;
-            btn.setAttribute("aria-label", idleLabel);
-            feedback.className = "auth-feedback";
-            feedback.textContent = "未能发起授权请求，请稍后再试。";
-        });
-    }, "auth-req-btn");
-    btn.replaceChildren(icon("lock-open", "ic-md"));
-    const view = buildStateView({
-        iconName: "shield",
-        tone: "accent",
-        title: "需要你同意才能访问此项目",
-        desc: opts.pendingHint
-            ? `允许只读访问后，会自动为你打开 ${opts.pendingHint}。`
-            : "允许「工作区」只读访问当前项目的文件与 Git 状态，只看不改。",
-        extra: [caps, btn, feedback],
-    });
-    view.querySelector(".state-card")?.classList.add("auth-card");
-    return view;
-}
-/** 读出当前视图所属的对话与项目；优先取 SDK 1.9 提供的 ctx.view，缺失时兜底读 URL 参数。 */
+/** 读出当前视图所属的对话与项目；优先取 SDK 提供的 ctx.view，缺失时兜底读 URL 参数。 */
 export function resolveViewContext(ctx, fallbackId) {
     if (ctx.view?.session && ctx.view?.project)
         return ctx.view;
@@ -113,9 +67,9 @@ export class SessionViewHost {
     viewCtx;
     mode = "loading";
     loadToken = 0;
+    api;
     opts;
     openQueue = new OpenQueue();
-    pendingAuthOpen = null;
     initializing = true;
     deferredLoad = false;
     unwatch = null;
@@ -129,15 +83,14 @@ export class SessionViewHost {
     offVis;
     offGitStatus;
     onSelection = () => this.scheduleView(150);
-    onPageHide = () => this.clearView();
     constructor(opts) {
         this.opts = opts;
         this.ctx = opts.ctx;
+        this.api = createWorkspace(opts.ctx);
         this.viewId = opts.viewId;
         this.viewCtx = resolveViewContext(opts.ctx, opts.viewId);
         document.addEventListener("selectionchange", this.onSelection);
-        window.addEventListener("pagehide", this.onPageHide);
-        this.offOpen = this.ctx.onOpen?.((event) => {
+        this.offOpen = this.ctx.onOpen((event) => {
             if (!this.viewCtx || event.target.project !== this.viewCtx.project)
                 return;
             if (this.opts.acceptsTarget && !this.opts.acceptsTarget(event.target))
@@ -146,11 +99,6 @@ export class SessionViewHost {
                 return;
             if (this.initializing || this.mode === "loading") {
                 this.openQueue.enqueue(event);
-                return;
-            }
-            if (this.mode === "unauthorized") {
-                this.pendingAuthOpen = event;
-                this.showUnauthorized();
                 return;
             }
             void this.handleOpen(event);
@@ -226,7 +174,7 @@ export class SessionViewHost {
             if (Date.now() - this.lastSharedGitAt < dedupWindowMs)
                 return null;
             try {
-                const status = await this.ctx.git.status(project);
+                const status = await this.api.git.status(project);
                 this.lastSharedGitAt = Date.now();
                 this.opts.onGitStatus?.(status);
                 void this.ctx.broadcast(GIT_STATUS_TOPIC, { session, project, status }).catch(() => { });
@@ -278,7 +226,7 @@ export class SessionViewHost {
         if (skipFirst) {
             this.initResyncTimer = setTimeout(() => { skipFirst = false; this.initResyncTimer = null; }, 2000);
         }
-        this.unwatch = this.ctx.workspace.watch(projectId, (n) => {
+        this.unwatch = this.api.workspace.watch(projectId, (n) => {
             if (skipFirst && n.resyncRequired && n.epoch === 0 && n.seq === 0) {
                 skipFirst = false;
                 if (this.initResyncTimer !== null) {
@@ -350,29 +298,6 @@ export class SessionViewHost {
         this.lastPayload = raw;
         void this.ctx.broadcast(VIEW_REPORT_TOPIC, report).catch(() => { });
     }
-    showUnauthorized() {
-        if (!this.viewCtx)
-            return;
-        this.stopWatch();
-        this.setMode("unauthorized");
-        this.clearView();
-        const hint = this.pendingAuthOpen ? this.opts.pendingHint?.(this.pendingAuthOpen) : undefined;
-        const projectId = this.viewCtx.project;
-        this.opts.overlayEl.replaceChildren(buildAuthGate({
-            ...(hint ? { pendingHint: hint } : {}),
-            onRequest: async () => {
-                const granted = await this.ctx.workspace.request(projectId);
-                if (granted) {
-                    const resume = this.pendingAuthOpen;
-                    this.pendingAuthOpen = null;
-                    if (resume)
-                        this.openQueue.enqueue(resume);
-                    await this.reload(false);
-                }
-                return granted;
-            },
-        }));
-    }
     async reload(keepSelection) {
         if (!this.viewCtx)
             return;
@@ -385,10 +310,6 @@ export class SessionViewHost {
         const result = await this.opts.loadView(projectId, keepSelection, token);
         if (this.isStale(token))
             return;
-        if (result === "unauthorized") {
-            this.showUnauthorized();
-            return;
-        }
         if (result !== "ready")
             return;
         this.setMode("ready");
@@ -407,14 +328,10 @@ export class SessionViewHost {
             return;
         this.deferredLoad = false;
         if (this.mode !== "ready") {
-            this.pendingAuthOpen = event;
             this.openQueue.enqueue(event);
             await this.reload(false);
-            if (this.mode === "ready")
-                this.pendingAuthOpen = null;
             return;
         }
-        this.pendingAuthOpen = null;
         if (this.opts.onExecuteOpen)
             await this.opts.onExecuteOpen(event);
         this.pushViewNow();
@@ -422,13 +339,12 @@ export class SessionViewHost {
     dispose() {
         if (this.gitStaggerTimer !== null)
             clearTimeout(this.gitStaggerTimer);
-        this.offOpen?.();
+        this.offOpen();
         this.offVis();
         this.offGitStatus();
         this.stopWatch();
         this.clearView();
         document.removeEventListener("selectionchange", this.onSelection);
-        window.removeEventListener("pagehide", this.onPageHide);
     }
 }
 /** 封装带防抖的按对话 / 按项目 LRU-50 状态持久化，防止频繁滚动写盘。 */

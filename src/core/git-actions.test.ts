@@ -13,7 +13,7 @@ const localRef: WorkspaceRef = { name: "feat/a", remote: false, oid: "1234567", 
 const remoteRef: WorkspaceRef = { name: "origin/main", remote: true, oid: "1234567", current: false };
 
 describe("git-actions 右键菜单与写操作反馈文案", () => {
-  it("本地分支在 1.10+gitWrite 下展示查看/更新/推送…，远程分支绝无更新与推送", () => {
+  it("本地分支展示查看/更新/推送…，远程分支绝无更新与推送", () => {
     const localMenu = buildRefContextMenu({
       target: { kind: "branch", ref: localRef },
       selectedLocalBranches: ["feat/a"],
@@ -36,7 +36,7 @@ describe("git-actions 右键菜单与写操作反馈文案", () => {
     assert.deepEqual(remoteMenu.filter((i) => i.kind === "action").map((i) => i.id), ["view-history"]);
   });
 
-  it("未授 gitWrite、宿主 1.9 或子目录项目下绝不出现写操作项", () => {
+  it("写操作不可用或子目录项目下绝不出现写操作项", () => {
     const noWrite = buildRefContextMenu({
       target: { kind: "branch", ref: localRef },
       selectedLocalBranches: ["feat/a"],
@@ -102,7 +102,7 @@ describe("git-actions 右键菜单与写操作反馈文案", () => {
     assert.deepEqual(folderMenu.filter((i) => i.kind === "action").map((i) => i.id), ["toggle-node", "expand-all", "collapse-all"]);
   });
 
-  it("update / push 所有结果与 40303/42206 错误均译为准确人话", () => {
+  it("update / push 所有结果与 42206 错误均译为准确人话", () => {
     assert.deepEqual(formatUpdateResult("main", { status: "updated", from: "1111111", to: "abcdef12345" }), {
       tone: "ok", text: "main：已更新到 abcdef1",
     });
@@ -118,10 +118,6 @@ describe("git-actions 右键菜单与写操作反馈文案", () => {
     assert.equal(formatPushResult("feat/a", { status: "upToDate" }).text, "feat/a：已经是最新的");
     assert.equal(formatPushResult("feat/a", { status: "rejected", detail: "non-fast-forward" }).text, "feat/a：远端没收：non-fast-forward");
 
-    assert.match(
-      formatGitWriteError("main", { code: 40303, message: "err.workspace.notGranted", params: { cap: "gitWrite" } }).text,
-      /Git 写/,
-    );
     const unsafe = formatGitWriteError("main", { code: 42206, params: { key: "core.sshCommand" } });
     assert.equal(unsafe.tone, "danger");
     assert.match(unsafe.text, /core\.sshCommand/);

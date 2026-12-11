@@ -102,7 +102,6 @@ describe("format 与 settings 工具函数", () => {
   });
 
   it("formatApiError 把错误码与 err.xxx 词条键映射成自然中文", () => {
-    assert.equal(formatApiError({ code: 40303, message: "err.workspace.notGranted" }), "当前项目尚未授权访问，请先允许只读权限。");
     assert.equal(formatApiError({ message: "err.git.timeout" }), "Git 响应超时，仓库可能较大，请稍后重试。");
     assert.equal(
       formatApiError({ code: 50211, message: "err.git.failed", params: { detail: "bad revision" } }),

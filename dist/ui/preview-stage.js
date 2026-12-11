@@ -4,13 +4,13 @@
  * - 空态展示一句话 + 本对话最近碰过的文件列表（无记录时只留一句话）；
  * - 切换内容与改动时不闪白、不跳动，定位行居中偏上并柔闪一次。
  */
-import { buildImageContentUrl, prepareTextPreview } from "../core/files-state.js";
+import { prepareTextPreview } from "../core/files-state.js";
 import { baseName, fileExt, formatApiError, formatBytes, isPreviewImage, parentDir } from "../core/format.js";
 import { sectionLabel } from "../core/git-view.js";
 import { languageDisplayName, tokenizeLine } from "../core/highlight.js";
 import { isMarkdownFile } from "../core/markdown.js";
 import { computeLineScrollTop, computeVisibleLines, pickGitDiffForPath } from "../core/open-follow.js";
-import { isNotFoundError, isNotGrantedError, isTooLargeError } from "../sdk/deskmate.js";
+import { isNotFoundError, isTooLargeError } from "../sdk/deskmate.js";
 import { el, icon } from "./icons.js";
 import { buildMarkdownDocument } from "./markdown-view.js";
 import { buildStateView } from "./page-runtime.js";
@@ -20,7 +20,7 @@ const CODE_ROW_HEIGHT = 20;
 const WORD_WRAP_LINE_CAP = 4000;
 async function readStatMeta(io) {
     try {
-        const st = (await io.ctx.workspace.stat(io.projectId, [io.path]))[0];
+        const st = (await io.workspace.stat(io.projectId, [io.path]))[0];
         if (st && !("missing" in st))
             return { size: st.size, mtimeMs: st.mtimeMs };
     }
@@ -31,7 +31,7 @@ async function readTextOrInfo(io, previewer, map) {
     if (io.signal?.aborted)
         return { status: "aborted" };
     try {
-        const res = await io.ctx.workspace.read(io.projectId, io.path);
+        const res = await io.workspace.read(io.projectId, io.path);
         if (io.signal?.aborted)
             return { status: "aborted" };
         if (res.binary)
@@ -41,8 +41,6 @@ async function readTextOrInfo(io, previewer, map) {
     catch (err) {
         if (io.signal?.aborted)
             return { status: "aborted" };
-        if (isNotGrantedError(err))
-            return { status: "unauthorized" };
         if (isNotFoundError(err))
             return { status: "info", path: io.path, data: { reason: "missing", path: io.path } };
         if (isTooLargeError(err))
@@ -71,15 +69,23 @@ function mountTextPreview(host, data, opts) {
         clearTimeout(flashTimer);
         flashTimer = null;
     } };
-    const disposeBody = () => { vlist?.dispose(); vlist = null; scroller = null; };
+    let markdownAbort;
+    const disposeBody = () => {
+        markdownAbort?.abort();
+        markdownAbort = undefined;
+        vlist?.dispose();
+        vlist = null;
+        scroller = null;
+    };
     const draw = (o, forceRebuild) => {
         o.setBanner(data.plainFallback ? "文件超过 2 MiB 或 5 万行，已退回虚拟纯文本以保持流畅。"
             : data.truncated ? `文件较大（${formatBytes(data.size)}），仅展示前段内容。` : null);
         if (data.isMarkdown && !data.plainFallback && o.mode === "rendered") {
             disposeBody();
             const box = el("div", o.animateSwap ? "md-scroll is-swap" : "md-scroll");
+            markdownAbort = new AbortController();
             box.appendChild(buildMarkdownDocument({
-                filePath: o.path, text: data.rawText, resolveImageUrl: o.callbacks.resolveImageUrl, onOpenInternalFile: o.callbacks.onOpenInternalFile,
+                signal: markdownAbort.signal, filePath: o.path, text: data.rawText, resolveImageUrl: o.callbacks.resolveImageUrl, onOpenInternalFile: o.callbacks.onOpenInternalFile,
             }));
             host.replaceChildren(box);
             scroller = box;
@@ -199,9 +205,26 @@ const imagePreviewer = {
     load: async (io) => {
         if (io.signal?.aborted)
             return { status: "aborted" };
-        const imageUrl = buildImageContentUrl(io.ctx.workspace.contentUrl(io.projectId, io.path), io.bustImageCache ? Date.now() : undefined);
-        const meta = await readStatMeta(io);
-        return io.signal?.aborted ? { status: "aborted" } : { status: "ok", previewer: imagePreviewer, path: io.path, data: { imageUrl, ...meta } };
+        try {
+            const meta = await readStatMeta(io);
+            if (io.signal?.aborted)
+                return { status: "aborted" };
+            const imageUrl = await io.workspace.contentUrl(io.projectId, io.path);
+            if (io.signal?.aborted) {
+                URL.revokeObjectURL(imageUrl);
+                return { status: "aborted" };
+            }
+            return {
+                status: "ok", previewer: imagePreviewer, path: io.path, data: { imageUrl, ...meta },
+                dispose: () => URL.revokeObjectURL(imageUrl),
+            };
+        }
+        catch (err) {
+            if (io.signal?.aborted)
+                return { status: "aborted" };
+            const reason = isNotFoundError(err) ? "missing" : isTooLargeError(err) ? "too-large" : "error";
+            return { status: "info", path: io.path, data: { reason, path: io.path, errorText: formatApiError(err, "读取图片失败。") } };
+        }
     },
     mount: (host, data, opts) => {
         opts.setBanner(null);
@@ -256,6 +279,10 @@ const codePreviewer = {
 };
 export const PREVIEWERS = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];
 export const loadPreview = (io) => (PREVIEWERS.find((p) => p.match(io.path)) ?? codePreviewer).load(io);
+export function disposeLoadedPreview(loaded) {
+    if (loaded?.status === "ok")
+        loaded.dispose?.();
+}
 export class PreviewStageView {
     rootEl = el("section", "preview-pane");
     bannerEl = el("div", "warn-strip");
@@ -366,7 +393,7 @@ export class PreviewStageView {
         this.activeHandle = loaded.status === "info" ? infoPreviewer.mount(this.bodyEl, loaded.data, mountOpts) : loaded.previewer.mount(this.bodyEl, loaded.data, mountOpts);
     }
     /** 切换至 Git 改动前先保留旧画面，待补丁就绪后一次性替换，避免闪白与抖动。 */
-    async renderGitDiff(ctx, projectId, relPath, gitStatus, signal) {
+    async renderGitDiff(api, projectId, relPath, gitStatus, signal) {
         const target = pickGitDiffForPath(gitStatus, relPath);
         if (!target) {
             this.clearActive();
@@ -380,7 +407,7 @@ export class PreviewStageView {
             return;
         }
         try {
-            const res = await fetchTargetDiff(ctx, projectId, target, signal);
+            const res = await fetchTargetDiff(api, projectId, target, signal);
             if (!res || signal?.aborted)
                 return;
             const { parsed, truncated } = res;
@@ -413,7 +440,7 @@ export class PreviewStageView {
         }
     }
     /** 第三种预览模式（宿主 ≥1.10）：某次提交里这个文件的改动，就绪后一次性替换不闪白。 */
-    async renderCommitDiff(ctx, projectId, relPath, commitOid, onBackToWorking, signal) {
+    async renderCommitDiff(api, projectId, relPath, commitOid, onBackToWorking, signal) {
         const short = commitOid.slice(0, 7);
         const makeBackBtn = () => {
             const btn = document.createElement("button");
@@ -424,7 +451,7 @@ export class PreviewStageView {
             return btn;
         };
         try {
-            const res = await fetchCommitFileDiff(ctx, projectId, relPath, commitOid, signal);
+            const res = await fetchCommitFileDiff(api, projectId, relPath, commitOid, signal);
             if (!res || signal?.aborted)
                 return;
             const { parsed, truncated } = res;

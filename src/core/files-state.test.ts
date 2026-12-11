@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  buildImageContentUrl,
   clampPopoverLeft,
   classifyTreeItemIcon,
   filterSiblingEntries,
@@ -39,13 +38,6 @@ describe("files-state 纯逻辑", () => {
       res.items.map((e) => `${e.kind}:${e.name}`),
       ["file:.git", "file:a.ts"],
     );
-  });
-
-  it("buildImageContentUrl 正确区分无参和已有查询参数", () => {
-    assert.equal(buildImageContentUrl("https://host/img.png"), "https://host/img.png");
-    assert.equal(buildImageContentUrl("https://host/img.png", 123), "https://host/img.png?t=123");
-    assert.equal(buildImageContentUrl("https://host/img.png?tok=a", 456), "https://host/img.png?tok=a&t=456");
-    assert.equal(buildImageContentUrl("", 789), "");
   });
 
   it("prepareTextPreview 统一 CRLF、计算跨行注释状态与行号位数", () => {

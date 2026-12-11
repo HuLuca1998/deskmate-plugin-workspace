@@ -3,7 +3,7 @@
  * - 为多条本地/远程分支与工作树生成各自独立且与当前分支有共同祖先的提交历史；
  * - 支持生成 1000+ 提交用于提交列表虚拟滚动帧率压测；
  * - 提供 commitFiles（少量改动、改名、二进制、空提交、200 文件大提交）及带 commit 的 diff；
- * - 提供 update / push 写操作仿真（支持切换全部返回状态与 40303/42206 错误，push 模拟用户确认延迟，成功后发失效通知）。
+ * - 提供 update / push 写操作仿真（支持切换全部返回状态与 42206 错误，push 在页面确认后执行，成功后发失效通知）。
  */
 
 const COMMIT_RE = /^[0-9a-f]{7,40}$/;
@@ -133,7 +133,7 @@ function makeManyCommits(seedLog, total) {
   return out;
 }
 
-export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
+export function createMockGit(fixture, syntheticRefs, apiErr, opts = {}) {
   const rawLog = fixture.git.log || [];
   const baseLog = opts.commitCount > 0 ? makeManyCommits(rawLog, opts.commitCount) : rawLog;
   const currentHeadName = fixture.git.status?.branch?.head || "main";
@@ -314,7 +314,6 @@ export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
   async function runUpdate(branch) {
     await sleep(opts.fastWrite ? 20 : 80);
     const mode = writeConfig.updateResult;
-    if (mode === "40303") throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
     if (mode === "42206") throw apiErr(42206, "err.git.unsafeConfig", { key: "core.sshCommand" });
     if (mode === "upToDate" || mode === "diverged" || mode === "noUpstream" || mode === "checkedOutElsewhere") {
       return { status: mode };
@@ -327,18 +326,26 @@ export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
     return { status: "updated", from, to };
   }
 
-  async function runPush(branch) {
-    // 模拟宿主弹出推送确认框，用户思考片刻后点确认
+  function previewPush(branch) {
+    if (writeConfig.pushResult === "upToDate") return { status: "upToDate" };
+    const commits = resolveLog(branch).slice(0, 3);
+    const files = commits.length ? resolveCommitFiles(commits[0].oid) : [];
+    return { status: "preview", preview: {
+      branch, remote: "origin", remoteBranch: branch, remoteOid: commits.at(-1)?.oid ?? null,
+      ahead: commits, aheadTotal: commits.length, behind: 0, files, filesTotal: files.length,
+    } };
+  }
+
+  async function runPush(branch, force) {
     await sleep(opts.fastWrite ? 40 : 180);
     const mode = writeConfig.pushResult;
-    if (mode === "40303") throw apiErr(40303, "err.workspace.notGranted", { cap: "gitWrite" });
     if (mode === "42206") throw apiErr(42206, "err.git.unsafeConfig", { key: "credential.helper" });
     if (mode === "cancelled" || mode === "stale" || mode === "upToDate") return { status: mode };
     if (mode === "rejected") return { status: "rejected", detail: "non-fast-forward: 远端分支已有新提交" };
     const target = baseRefs.find((r) => !r.remote && r.name === branch);
     if (target) target.ahead = 0;
     opts.onInvalidate?.({ worktree: false, shared: true });
-    return { status: mode === "forced" ? "forced" : "pushed" };
+    return { status: force ? "forced" : "pushed" };
   }
 
   function resolveCommitDetail(commit) {
@@ -377,6 +384,7 @@ export function createMockGit110(fixture, syntheticRefs, apiErr, opts = {}) {
     resolveCommitDiff,
     runUpdate,
     runPush,
+    previewPush,
     setWriteConfig(next = {}) {
       if (next.updateResult) writeConfig.updateResult = next.updateResult;
       if (next.pushResult) writeConfig.pushResult = next.pushResult;

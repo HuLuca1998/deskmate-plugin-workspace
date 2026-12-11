@@ -62,13 +62,6 @@ export function filterSiblingEntries(
   };
 }
 
-/** 构造图片预览 URL；刷新时自动按是否已有查询参数拼缓存破坏时间戳。 */
-export function buildImageContentUrl(baseUrl: string, cacheBustTs?: number): string {
-  if (!baseUrl || cacheBustTs === undefined) return baseUrl;
-  const sep = baseUrl.includes("?") ? "&" : "?";
-  return `${baseUrl}${sep}t=${cacheBustTs}`;
-}
-
 export const CSV_MAX_ROWS = 1000;
 
 export interface ParsedCsv {

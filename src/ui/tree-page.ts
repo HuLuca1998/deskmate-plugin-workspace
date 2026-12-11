@@ -1,3 +1,4 @@
+import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 文件树会话视图入口（tree.html）：
  * - 固定绑定 ctx.view.session + ctx.view.project；
@@ -14,12 +15,13 @@ import {
 } from "../core/session-state.ts";
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { FileTreeStore, type FlatTreeRow, type GitIgnoreRule, parseGitIgnore } from "../core/tree.ts";
-import { connect, isNotFoundError, isNotGrantedError, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
+import { connect, isNotFoundError, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { el, iconButton } from "./icons.ts";
 import { buildStateView, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
 import { FileTreeView } from "./tree-view.ts";
 
 const ctx: PluginContext = await connect();
+const { workspace } = createWorkspace(ctx);
 
 let settings: WorkspaceSettings = readSettings(ctx.settings.get());
 let gitStatus: ClassifiedGitStatus = classifyGitStatus(null);
@@ -90,7 +92,6 @@ const host = new SessionViewHost({
   viewId: "tree",
   overlayEl: overlayStage,
   emptyIcon: "folder",
-  loadingTitle: "正在读取项目目录…",
   onModeChange: (m) => {
     const ok = m === "ready";
     treeView.rootEl.hidden = !ok;
@@ -115,12 +116,11 @@ const host = new SessionViewHost({
     }
 
     try {
-      const rootListing = await ctx.workspace.list(projectId, "");
+      const rootListing = await workspace.list(projectId, "");
       if (host.isStale(token)) return "other";
       treeStore.setListing("", rootListing);
     } catch (err) {
       if (host.isStale(token)) return "other";
-      if (isNotGrantedError(err)) return "unauthorized";
       host.setMode("error");
       overlayStage.replaceChildren(buildStateView({
         iconName: "alert", tone: "danger", title: "读取项目目录失败",
@@ -131,7 +131,7 @@ const host = new SessionViewHost({
     }
 
     const [gitignoreRes] = await Promise.all([
-      ctx.workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
+      workspace.read(projectId, ".gitignore", { maxBytes: 64 * 1024 }).catch(() => null),
       ...restoreDirs.map((dir) => fetchDir(projectId, dir)),
     ]);
     if (host.isStale(token)) return "other";
@@ -222,14 +222,13 @@ async function fetchDir(projectId: string, dir: string): Promise<boolean> {
   const had = treeStore.hasListing(dir);
   if (!had) { treeStore.setLoading(dir, true); rebuildRows(true); }
   try {
-    const listing = await ctx.workspace.list(projectId, dir);
+    const listing = await workspace.list(projectId, dir);
     if (projectId !== host.project) return false;
     treeStore.setListing(dir, listing);
     rebuildRows(true);
     return true;
   } catch (err) {
     if (!had) treeStore.setLoading(dir, false);
-    if (isNotGrantedError(err)) { host.showUnauthorized(); return false; }
     if (dir && isNotFoundError(err)) { treeStore.expanded.delete(dir); treeStore.listings.delete(dir); }
     else if (!had) treeStore.setDirError(dir, formatApiError(err, "目录读取失败"));
     rebuildRows(true);
@@ -313,7 +312,8 @@ ctx.settings.onChange((values) => {
   rebuildRows(true);
 });
 
-ctx.onDispose?.(() => {
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
   offActiveFile();
   offRevealDir();
   stopSize();

@@ -1,0 +1,312 @@
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+import { ApiError, ERRORS } from "./errors.js";
+import { parseLog, parseNumstat, parseRefs, parseStashes, parseStatus, parseWorktrees, } from "./git-parse.js";
+import { runGit } from "./git-run.js";
+import { fileError, relativePath } from "./paths.js";
+/** 给插件看的仓库信息：只有两个判断，不带本机的绝对路径（adr-020 §2.4） */
+export function repoView(r) {
+    return { subdir: r.subdir, linked: r.linked };
+}
+/** 项目是仓库的子目录时，它在仓库里的前缀（`sub/`）；项目就是仓库根时是空串 */
+function prefixOf(r) {
+    return r.subdir
+        ? `${path.relative(r.toplevel, r.root).split(path.sep).join("/")}/`
+        : "";
+}
+/** 提交号：7 到 40 位十六进制。别的写法（分支名、HEAD~1、带横杠的）一律不收，免得变成选项或别的引用 */
+const COMMIT = /^[0-9a-f]{7,40}$/;
+/** 「这个提交在哪些分支里」最多列多少个 */
+export const COMMIT_BRANCHES_MAX = 50;
+/** 看一次提交的改动的公共参数：不出提交说明，合并提交按第一个父提交比，不跑仓库配置里的外部程序 */
+function showCommit(commit) {
+    if (!COMMIT.test(commit))
+        throw new ApiError(ERRORS.invalid, { field: "commit" });
+    return [
+        "show",
+        "--format=",
+        "--diff-merges=first-parent",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--relative",
+    ];
+}
+/** 只提供具体的只读操作，不向外部暴露任意 git 参数。 */
+export class GitReader {
+    options;
+    constructor(o) {
+        this.options = o;
+    }
+    /** 同样的读取器，但这个信号一响，它起的 git 进程全部杀掉（撤销授权、调用方走了） */
+    withSignal(signal) {
+        return new GitReader({ ...this.options, signal });
+    }
+    async query(r, args, whole = false) {
+        if (whole && r.subdir)
+            throw new ApiError(ERRORS.gitNotRepo);
+        return (await runGit("query", args, { ...this.options, cwd: r.root }))
+            .stdout;
+    }
+    /** 同时来的几次查询（status + 两次 numstat）共用一次读配置；不留结果，下一轮照样现读 */
+    filterReads = new Map();
+    filterConfig(r) {
+        let reading = this.filterReads.get(r.root);
+        if (!reading) {
+            reading = this.readFilterConfig(r).finally(() => this.filterReads.delete(r.root));
+            this.filterReads.set(r.root, reading);
+        }
+        return reading;
+    }
+    async readFilterConfig(r) {
+        let stdout;
+        try {
+            const result = await runGit("query", ["config", "--null", "--get-regexp", "^filter\\."], { ...this.options, cwd: r.root });
+            if (result.truncated)
+                throw new ApiError(ERRORS.gitFailed, {
+                    detail: "Filter configuration exceeded the output limit.",
+                });
+            stdout = result.stdout;
+        }
+        catch (error) {
+            if (error instanceof ApiError &&
+                error.def === ERRORS.gitFailed &&
+                error.params.exitCode === 1)
+                return [];
+            throw error;
+        }
+        const names = new Set();
+        for (const record of stdout.toString().split("\0")) {
+            // --null 配置输出是 key\nvalue\0；变量值本身也允许包含换行。
+            const key = record.split("\n", 1)[0] ?? "";
+            const first = key.indexOf(".");
+            const last = key.lastIndexOf(".");
+            if (first !== -1 && last > first + 1)
+                names.add(key.slice(first + 1, last));
+        }
+        const config = [];
+        for (const name of names) {
+            for (const variable of ["clean", "smudge", "process"])
+                config.push([`filter.${name}.${variable}`, ""]);
+            config.push([`filter.${name}.required`, "false"]);
+        }
+        return config;
+    }
+    /** 一次 rev-parse 找到三个根，避免假设 .git 是目录。 */
+    async repo(rootReal) {
+        let output;
+        try {
+            output = (await runGit("query", [
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ], { ...this.options, cwd: rootReal })).stdout;
+        }
+        catch (error) {
+            if (error instanceof ApiError &&
+                error.def === ERRORS.gitFailed &&
+                /not a git repository|must be run in a work tree/.test(String(error.params.detail)))
+                throw new ApiError(ERRORS.gitNotRepo);
+            throw error;
+        }
+        const lines = output.toString().trimEnd().split("\n");
+        if (lines.length !== 3)
+            throw new ApiError(ERRORS.gitNotRepo);
+        try {
+            const [root, toplevel, gitDir, commonDir] = await Promise.all([rootReal, ...lines].map((p) => realpath(p)));
+            if (!root || !toplevel || !gitDir || !commonDir)
+                throw new ApiError(ERRORS.gitNotRepo);
+            return {
+                root,
+                toplevel,
+                gitDir,
+                commonDir,
+                subdir: toplevel !== root,
+                linked: gitDir !== commonDir,
+            };
+        }
+        catch (error) {
+            throw fileError(error, rootReal);
+        }
+    }
+    /** 目录内工作区状态；路径一律相对项目根（status 自己印的是相对仓库根的，这里去掉前缀）。 */
+    async status(r) {
+        const status = parseStatus((await runGit("query", [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            // 子模块只比指针、不进去查：进去就是在子模块目录里再跑一遍 git，它自己配置里的过滤器不在置空表里
+            "--ignore-submodules=dirty",
+            ...(r.subdir ? ["--", "."] : []),
+        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
+        const prefix = prefixOf(r);
+        if (!prefix)
+            return status;
+        const files = status.files.flatMap((file) => {
+            if (!file.path.startsWith(prefix))
+                return [];
+            const { origPath, ...rest } = file;
+            return [
+                {
+                    ...rest,
+                    path: file.path.slice(prefix.length),
+                    // 从项目外面改名进来的：外面的路径不给，当成没有改名前路径
+                    ...(origPath?.startsWith(prefix)
+                        ? { origPath: origPath.slice(prefix.length) }
+                        : {}),
+                },
+            ];
+        });
+        return { ...status, files };
+    }
+    /** 整仓库的提交历史，引用不允许成为选项。 */
+    async log(r, o) {
+        if (r.subdir)
+            throw new ApiError(ERRORS.gitNotRepo);
+        if (o?.ref !== undefined &&
+            (!/^[A-Za-z0-9._/@{}^~-]{1,200}$/.test(o.ref) || o.ref.startsWith("-")))
+            throw new ApiError(ERRORS.invalid, { field: "ref" });
+        const limit = o?.limit ?? 50;
+        const skip = o?.skip ?? 0;
+        if (!Number.isInteger(limit) || limit < 1)
+            throw new ApiError(ERRORS.invalid, { field: "limit" });
+        if (!Number.isInteger(skip) || skip < 0)
+            throw new ApiError(ERRORS.invalid, { field: "skip" });
+        return parseLog(await this.query(r, [
+            "log",
+            "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
+            `--max-count=${Math.min(limit, 200)}`,
+            `--skip=${skip}`,
+            "--end-of-options",
+            ...(o?.ref ? [o.ref] : []),
+        ], true));
+    }
+    /** 分支及跟踪关系。 */
+    async refs(r) {
+        return parseRefs(await this.query(r, [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)%00%(HEAD)%1e",
+            "refs/heads",
+            "refs/remotes",
+        ], true));
+    }
+    /** 工作树列表：只给目录名和「是不是项目所在的这一个」，不给别的工作树在本机的绝对路径。 */
+    async worktrees(r) {
+        const list = parseWorktrees(await this.query(r, ["worktree", "list", "--porcelain", "-z"], true));
+        return Promise.all(list.map(async ({ path: dir, ...rest }) => ({
+            name: path.basename(dir),
+            current: dir === r.toplevel ||
+                (await realpath(dir).catch(() => "")) === r.toplevel,
+            ...rest,
+        })));
+    }
+    /** stash 列表。 */
+    async stashes(r) {
+        return parseStashes(await this.query(r, ["stash", "list", "--format=%gd%x00%H%x00%at%x00%gs%x1e"], true));
+    }
+    /** 目录内增删行数，路径相对项目根（`--relative`）。 */
+    async numstat(r, o) {
+        return parseNumstat((await runGit("diff", [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--numstat",
+            "-z",
+            "--relative",
+            "--ignore-submodules=dirty",
+            ...(o?.staged ? ["--cached"] : []),
+        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
+    }
+    /**
+     * 一次提交的详情（插件接口 1.10）：说明全文，和它在哪些分支里（最多列 COMMIT_BRANCHES_MAX 个，另给总数）。
+     * 说明全文最多 64 KiB，超了截断。只给整仓库的项目。
+     */
+    async commit(r, commit) {
+        if (r.subdir)
+            throw new ApiError(ERRORS.gitNotRepo);
+        if (!COMMIT.test(commit))
+            throw new ApiError(ERRORS.invalid, { field: "commit" });
+        const shown = await runGit("query", [
+            "show",
+            "-s",
+            "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b",
+            "--end-of-options",
+            commit,
+        ], { ...this.options, cwd: r.root, maxBytes: 64 * 1024 });
+        const [oid, parents, author, email, time, subject, ...body] = shown.stdout
+            .toString()
+            .split("\0");
+        if (!oid || !/^\d+$/.test(time ?? ""))
+            throw new ApiError(ERRORS.gitFailed, { detail: "unexpected output" });
+        const branches = (await this.query(r, [
+            "branch",
+            "--all",
+            "--format=%(refname:short)",
+            "--contains",
+            oid,
+        ]))
+            .toString()
+            .split("\n")
+            .filter((name) => name && !name.endsWith("/HEAD"));
+        return {
+            oid,
+            parents: (parents ?? "").split(" ").filter(Boolean),
+            author: author ?? "",
+            email: email ?? "",
+            time: Number(time),
+            subject: subject ?? "",
+            body: body.join("\0").trimEnd(),
+            truncated: shown.truncated,
+            branches: branches.slice(0, COMMIT_BRANCHES_MAX),
+            branchesTotal: branches.length,
+        };
+    }
+    /**
+     * 某次提交改了哪些文件、各增删多少行（插件接口 1.10）。合并提交按第一个父提交比，
+     * 第一个提交按「全是新增」算；和 log 一样只给整仓库的项目。
+     */
+    async commitFiles(r, commit) {
+        if (r.subdir)
+            throw new ApiError(ERRORS.gitNotRepo);
+        return parseNumstat((await runGit("diff", [
+            ...showCommit(commit),
+            "--numstat",
+            "-z",
+            "--end-of-options",
+            commit,
+        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
+    }
+    /**
+     * 一个文件的补丁：工作区或暂存区对 HEAD 的；给了 commit 就是那次提交里的（插件接口 1.10）。
+     * 已删除文件也可查看；路径只做字符串边界校验。
+     */
+    async diff(r, rel, o) {
+        const normalized = relativePath(rel);
+        if (o?.commit !== undefined && r.subdir)
+            throw new ApiError(ERRORS.gitNotRepo);
+        const result = await runGit("diff", [
+            ...(o?.commit === undefined
+                ? [
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    // 补丁头里的路径也相对项目根，和 status、numstat 一个口径
+                    "--relative",
+                    "--ignore-submodules=dirty",
+                    ...(o?.staged ? ["--cached"] : []),
+                ]
+                : [...showCommit(o.commit), "--end-of-options", o.commit]),
+            "--",
+            normalized,
+        ], {
+            ...this.options,
+            cwd: r.root,
+            config: await this.filterConfig(r),
+            maxBytes: o?.maxBytes ?? 1024 ** 2,
+        });
+        return { patch: result.stdout.toString(), truncated: result.truncated };
+    }
+}
