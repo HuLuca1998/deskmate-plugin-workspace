@@ -16,6 +16,7 @@ import {
   readFollowEnabled,
   shouldAcceptOpen,
   toggleFollowState,
+  rowIndexForPath,
 } from "./open-follow.ts";
 
 describe("跟随状态机与打开队列", () => {
@@ -135,5 +136,15 @@ describe("在文件树里打开文件夹：滚到哪", () => {
     const rows = [{ path: "a" }, { path: "a/x" }, { path: "a/y" }, { path: "ab" }, { path: "a/z" }];
     assert.equal(folderChildRows(rows, 0), 2);
     assert.equal(folderChildRows(rows, 3), 0);
+  });
+});
+
+describe("rowIndexForPath", () => {
+  it("合成一行的单孩子链，中间层也落在这一行", () => {
+    const rows = [{ path: "a.ts" }, { path: "deep/a/b", compactPaths: ["deep", "deep/a", "deep/a/b"] }, { path: "z" }];
+    assert.equal(rowIndexForPath(rows, "deep/a"), 1);
+    assert.equal(rowIndexForPath(rows, "deep/a/b"), 1);
+    assert.equal(rowIndexForPath(rows, "z"), 2);
+    assert.equal(rowIndexForPath(rows, "nope"), -1);
   });
 });

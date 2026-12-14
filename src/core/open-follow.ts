@@ -132,3 +132,11 @@ export function findCommitByOid(commits: readonly WorkspaceCommit[], oid: string
   const needle = oid.trim().toLowerCase();
   return needle ? commits.find((c) => c.oid.toLowerCase().startsWith(needle)) : undefined;
 }
+
+/**
+ * 路径落在哪一行：单孩子链被合成一行（a/b/c），中间那几层的路径记在 compactPaths 里，也算这一行
+ * （找茬「打开」#3：打开 deep/a 时树不动，因为只按行尾的路径精确找）。
+ */
+export function rowIndexForPath(rows: readonly { path: string; compactPaths?: readonly string[] }[], path: string): number {
+  return rows.findIndex((r) => r.path === path || (r.compactPaths?.includes(path) ?? false));
+}

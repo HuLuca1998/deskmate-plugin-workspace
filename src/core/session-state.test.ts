@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  GIT_REF_EXPANDED_KEY,
+  GIT_VIEW_STATE_KEY,
   MAX_PERSISTED_SESSIONS,
+  PREVIEW_VIEW_STATE_KEY,
+  TREE_VIEW_STATE_KEY,
   parseActiveFileMessage,
   parseGitSessionState,
   parsePreviewSessionState,
@@ -83,4 +87,10 @@ describe("session-state 持久化 LRU 与跨视图消息校验", () => {
     assert.equal(parseSessionGitStatus({ session: "mine", project: "p2", status: validStatus }, "mine", "p1"), null);
     assert.ok(parseSessionGitStatus({ session: "mine", project: "p1", status: validStatus }, "mine", "p1"));
   });
+});
+
+it("存盘的键都合宿主 data 的规矩（不许冒号，宿主 server/src/modules/plugins/state.ts）", () => {
+  const HOST_DATA_KEY = /^[A-Za-z0-9_.-]{1,64}$/;
+  for (const k of [TREE_VIEW_STATE_KEY, PREVIEW_VIEW_STATE_KEY, GIT_VIEW_STATE_KEY, GIT_REF_EXPANDED_KEY])
+    assert.ok(HOST_DATA_KEY.test(k), k);
 });

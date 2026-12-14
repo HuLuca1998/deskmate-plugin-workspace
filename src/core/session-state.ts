@@ -8,9 +8,9 @@ import { normalizeRelPath } from "./format.ts";
 export const MAX_PERSISTED_SESSIONS = 50;
 export const MAX_RECENT_FILES = 8;
 
-export const TREE_VIEW_STATE_KEY = "viewState:tree";
-export const PREVIEW_VIEW_STATE_KEY = "viewState:preview";
-export const GIT_VIEW_STATE_KEY = "viewState:git";
+export const TREE_VIEW_STATE_KEY = "viewState.tree";
+export const PREVIEW_VIEW_STATE_KEY = "viewState.preview";
+export const GIT_VIEW_STATE_KEY = "viewState.git";
 export const GIT_REF_EXPANDED_KEY = "gitRefExpandedByProject";
 
 export const ACTIVE_FILE_TOPIC = "active-file";

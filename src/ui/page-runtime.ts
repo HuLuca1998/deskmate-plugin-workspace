@@ -372,7 +372,8 @@ export class PersistedBucket<T> {
     const commit = () => {
       this.timer = null;
       this.rawCache = writeLruEntry(this.rawCache, this.entryKey, data, this.parse);
-      void this.ctx.data.write(this.storageKey, this.rawCache).catch(() => {});
+      // 写失败要看得见：键名不合宿主的规矩时曾经一声不吭地丢了全部视图状态（找茬 2026-12-14）
+      void this.ctx.data.write(this.storageKey, this.rawCache).catch((e: unknown) => console.warn("[workspace] 存视图状态失败", this.storageKey, e));
     };
     if (delayMs <= 0) commit();
     else this.timer = setTimeout(commit, delayMs);

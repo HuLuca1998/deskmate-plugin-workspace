@@ -8,7 +8,7 @@ import { createWorkspace } from "../sdk/workspace.ts";
  */
 import { formatApiError } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
-import { ancestorDirs, folderChildRows } from "../core/open-follow.ts";
+import { ancestorDirs, folderChildRows, rowIndexForPath } from "../core/open-follow.ts";
 import {
   ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parseActiveFileMessage, parseRevealDirMessage,
   parseTreeSessionState, REVEAL_DIR_TOPIC, TREE_VIEW_STATE_KEY, type TreeSessionState,
@@ -272,10 +272,28 @@ async function revealPath(relPath: string, flash: boolean, isDir = false): Promi
   treeStore.selectedPath = relPath;
   rebuildRows(true);
   treeView.setHighlightPath(relPath);
-  const idx = flatRows.findIndex((r) => r.path === relPath);
+  let idx = rowIndexForPath(flatRows, relPath);
+  let rowPath = relPath;
+  // 落在合成的那一行（deep/a → deep/a/b/c）：选中、高亮跟着那一行走；打开的是文件夹就把那一行也摊开。
+  // 摊开一层，合成就往下长一层（行尾的路径跟着变），所以一直找到不再变为止（单孩子链最多走 16 层）
+  for (let round = 0; round < 16 && idx >= 0; round++) {
+    const at = flatRows[idx]?.path ?? relPath;
+    if (at === rowPath && round > 0) break;
+    rowPath = at;
+    if (rowPath === relPath) break;
+    treeStore.selectedPath = rowPath;
+    if (isDir && !treeStore.expanded.has(rowPath)) {
+      treeStore.expanded.add(rowPath);
+      if (!treeStore.hasListing(rowPath)) await fetchDir(host.project, rowPath);
+      if (host.mode !== "ready") return;
+    }
+    rebuildRows(true);
+    treeView.setHighlightPath(rowPath);
+    idx = rowIndexForPath(flatRows, relPath);
+  }
   if (idx >= 0 && isDir) treeView.revealFolder(idx, folderChildRows(flatRows, idx));
   else if (idx >= 0) treeView.scrollToIndex(idx);
-  if (flash) treeView.flashPath(relPath);
+  if (flash) treeView.flashPath(rowPath);
   persistState();
 }
 

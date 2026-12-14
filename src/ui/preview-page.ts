@@ -118,7 +118,14 @@ const stageView = new PreviewStageView({
   resolveImageUrl: (relPath) => (host.project ? api.workspace.contentUrl(host.project, relPath) : Promise.reject(new Error("项目未打开"))),
   onOpenInternalFile: (relPath, line) => {
     onUserInteract();
-    void openFile(relPath, { preserveScroll: false, ...(line ? { line } : {}), source: "user" });
+    void (async () => {
+      // 预览里 Markdown 链接指向文件夹：和对话里点的一样交给文件树展开（找茬「打开」#2）
+      if (!line && host.project && (await isFolder(relPath))) {
+        host.openInSession({ kind: "folder", project: host.project, path: relPath });
+        return;
+      }
+      await openFile(relPath, { preserveScroll: false, ...(line ? { line } : {}), source: "user" });
+    })();
   },
   onScrollSettle: () => { host.scheduleView(150); persistState(); },
   onUserInteract,
