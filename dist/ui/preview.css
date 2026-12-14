@@ -363,6 +363,12 @@
 @media (prefers-reduced-motion: reduce) {
   .code-line.is-flash::before { opacity: 0.9; }
 }
+/* 闪完留下的细边：跳到的那一行一直认得出来 */
+.code-line.is-target::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--primary) 70%, transparent);
+}
 .code-ln {
   flex-shrink: 0; text-align: right; padding: 0 10px 0 8px; margin-right: 10px;
   border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);

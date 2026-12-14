@@ -48,8 +48,8 @@ async function readTextOrInfo(io, previewer, map) {
         return { status: "info", path: io.path, data: { reason: "error", path: io.path, errorText: formatApiError(err, "读取文件失败，请稍后重试。") } };
     }
 }
-function renderCodeLine(text, idx, lang, states, digits, flashLine) {
-    const row = el("div", flashLine === idx + 1 ? "code-line is-flash" : "code-line");
+function renderCodeLine(text, idx, lang, states, digits, flashLine, targetLine = 0) {
+    const row = el("div", flashLine === idx + 1 ? "code-line is-flash" : targetLine === idx + 1 ? "code-line is-target" : "code-line");
     const ln = el("span", "code-ln mono", String(idx + 1));
     ln.style.width = `${Math.max(34, digits * 7.5 + 16)}px`;
     const code = el("span", "code-txt mono");
@@ -64,6 +64,8 @@ function renderCodeLine(text, idx, lang, states, digits, flashLine) {
 }
 function mountTextPreview(host, data, opts) {
     let scroller = null, vlist = null;
+    // 跳到的那一行：闪完以后留一道细边，不用自己数行号（找茬「打开」#9），跳到别处才换
+    let targetLine = 0;
     let flashLine = 0, flashTimer = null, lastWrap = false, lastMode = "";
     const clearFlash = () => { if (flashTimer !== null) {
         clearTimeout(flashTimer);
@@ -106,7 +108,7 @@ function mountTextPreview(host, data, opts) {
             const cap = Math.min(data.lines.length, WORD_WRAP_LINE_CAP);
             const frag = document.createDocumentFragment();
             for (let i = 0; i < cap; i++)
-                frag.appendChild(renderCodeLine(data.lines[i] ?? "", i, data.lang, data.lineStates, data.gutterDigits, flashLine));
+                frag.appendChild(renderCodeLine(data.lines[i] ?? "", i, data.lang, data.lineStates, data.gutterDigits, flashLine, targetLine));
             if (data.lines.length > cap)
                 frag.appendChild(el("div", "code-wrap-note", `自动换行模式最多渲染前 ${cap.toLocaleString()} 行，关闭换行可虚拟滚动全部 ${data.lines.length.toLocaleString()} 行。`));
             box.appendChild(frag);
@@ -127,7 +129,7 @@ function mountTextPreview(host, data, opts) {
             o.attachScroller(box);
             vlist = new VirtualList({
                 container: box, rowHeight: CODE_ROW_HEIGHT, overscan: 8,
-                renderRow: (text, idx) => renderCodeLine(text, idx, data.lang, data.lineStates, data.gutterDigits, flashLine),
+                renderRow: (text, idx) => renderCodeLine(text, idx, data.lang, data.lineStates, data.gutterDigits, flashLine, targetLine),
             });
         }
         vlist.setItems(data.lines, o.preserveScroll);
@@ -152,11 +154,13 @@ function mountTextPreview(host, data, opts) {
             const clamped = Math.max(1, Math.min(data.lines.length, Math.floor(line)));
             clearFlash();
             flashLine = clamped;
+            targetLine = clamped;
+            scroller.querySelectorAll(".code-line.is-target").forEach((n) => n.classList.remove("is-target"));
             if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
                 flashTimer = setTimeout(() => {
                     flashTimer = null;
                     flashLine = 0;
-                    scroller?.querySelectorAll(".code-line.is-flash").forEach((n) => n.classList.remove("is-flash"));
+                    scroller?.querySelectorAll(".code-line.is-flash").forEach((n) => { n.classList.remove("is-flash"); n.classList.add("is-target"); });
                 }, 620);
             }
             if (vlist) {
