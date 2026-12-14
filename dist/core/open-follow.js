@@ -21,6 +21,36 @@ export class OpenQueue {
     take() { const cur = this.pending; this.pending = null; return cur; }
     clear() { this.pending = null; }
 }
+/**
+ * 在文件树里打开一个文件夹时滚到哪（2026-12-14 用户：「打开目录，应该使用文件树，展开，并聚焦到这个目录，
+ * 不要这个文件夹在最底部这种……用户还得找一下这个文件夹在哪里」）：
+ * 文件夹那一行连同展开出来的内容整块已经在视野里就不动；否则把文件夹那行放到顶上、上面留 `context` 行看得出它在哪，
+ * 下面露出它里面的东西。文件夹靠近列表末尾、滚不到顶上时，在末尾临时垫一段空白（tailPad）让它也能到顶上，
+ * 不会停在视野最底下。返回新的 scrollTop（不用动时返回原值）和要垫的高度。
+ */
+export function folderRevealScrollTop(o) {
+    const context = o.context ?? 2;
+    const top = o.index * o.rowHeight;
+    const bottom = (o.index + 1 + o.childRows) * o.rowHeight;
+    // 已经在视野上部（上 40%）且整块看得见就不挪：不为「更靠上一点」打断主人的视线
+    const atTop = top - o.scrollTop <= o.viewHeight * 0.4;
+    if (top >= o.scrollTop && bottom <= o.scrollTop + o.viewHeight && atTop)
+        return { scrollTop: o.scrollTop, tailPad: 0 };
+    const want = Math.max(0, top - context * o.rowHeight);
+    const total = o.totalRows * o.rowHeight;
+    return { scrollTop: want, tailPad: Math.max(0, want + o.viewHeight - total) };
+}
+/** 文件夹在扁平行里展开出来的行数：紧跟其后、路径在它下面的连续行 */
+export function folderChildRows(rows, index) {
+    const dir = rows[index]?.path;
+    if (dir === undefined)
+        return 0;
+    const prefix = `${dir}/`;
+    let n = 0;
+    for (let i = index + 1; i < rows.length && rows[i].path.startsWith(prefix); i++)
+        n++;
+    return n;
+}
 /** 返回路径的全部祖先目录（从根 "" 到直接父目录）。 */
 export function ancestorDirs(relPath) {
     const clean = normalizeRelPath(relPath);

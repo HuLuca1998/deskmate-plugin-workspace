@@ -8,7 +8,7 @@ import { createWorkspace } from "../sdk/workspace.ts";
  */
 import { formatApiError } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
-import { ancestorDirs } from "../core/open-follow.ts";
+import { ancestorDirs, folderChildRows } from "../core/open-follow.ts";
 import {
   ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parseActiveFileMessage, parseRevealDirMessage,
   parseTreeSessionState, REVEAL_DIR_TOPIC, TREE_VIEW_STATE_KEY, type TreeSessionState,
@@ -162,6 +162,11 @@ const host = new SessionViewHost({
       void ctx.broadcast(ACTIVE_FILE_QUERY_TOPIC, { session: host.session, project: host.project }).catch(() => {});
     }
   },
+  // 对话里点的是文件夹（宿主换成 folder 目标）：展开它、选中、摆到顶上露出里面的东西
+  acceptsTarget: (t) => t.kind === "folder",
+  onExecuteOpen: async (ev) => {
+    if (ev.target.kind === "folder") await revealPath(ev.target.path, true, true);
+  },
   onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
   onGitStatus: (raw) => {
     gitStatus = classifyGitStatus(raw);
@@ -268,7 +273,8 @@ async function revealPath(relPath: string, flash: boolean, isDir = false): Promi
   rebuildRows(true);
   treeView.setHighlightPath(relPath);
   const idx = flatRows.findIndex((r) => r.path === relPath);
-  if (idx >= 0) treeView.scrollToIndex(idx);
+  if (idx >= 0 && isDir) treeView.revealFolder(idx, folderChildRows(flatRows, idx));
+  else if (idx >= 0) treeView.scrollToIndex(idx);
   if (flash) treeView.flashPath(relPath);
   persistState();
 }

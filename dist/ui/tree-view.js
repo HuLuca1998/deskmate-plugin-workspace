@@ -7,6 +7,7 @@
  */
 import { clampPopoverLeft, classifyTreeItemIcon } from "../core/files-state.js";
 import { formatCount, splitFileNameForEllipsis } from "../core/format.js";
+import { folderRevealScrollTop } from "../core/open-follow.js";
 import { computeTreeKeyAction } from "../core/tree.js";
 import { el, icon, iconButton } from "./icons.js";
 import { dismissPopover } from "./page-runtime.js";
@@ -133,6 +134,14 @@ export class FileTreeView {
     }
     get scrollTop() { return this.listEl.scrollTop; }
     setScrollTop(top) { this.listEl.scrollTop = Math.max(0, top); }
+    /** 打开文件夹：按 folderRevealScrollTop 摆到顶上、露出它展开的内容（open-follow.ts） */
+    revealFolder(index, childRows) {
+        const r = folderRevealScrollTop({
+            index, childRows, rowHeight: TREE_ROW_HEIGHT, viewHeight: this.listEl.clientHeight || 400,
+            scrollTop: this.listEl.scrollTop, totalRows: this.rows.length,
+        });
+        this.vlist.scrollToTop(r.scrollTop, r.tailPad);
+    }
     mountedRowCount() { return this.vlist.mountedRowCount(); }
     syncSettings(showIgnored, showHidden) {
         this.showIgnored = showIgnored;

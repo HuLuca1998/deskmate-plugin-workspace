@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { classifyGitStatus } from "./git-status.ts";
 import {
+  folderChildRows,
+  folderRevealScrollTop,
   ancestorDirs,
   computeLineScrollTop,
   computeVisibleLines,
@@ -111,5 +113,27 @@ describe("Git 目标解析（gitDiff 优先级与 commit 前缀匹配）", () =>
     assert.equal(findCommitByOid(commits, "A8F2C1D")?.subject, "s1");
     assert.equal(findCommitByOid(commits, "7c31e09abc")?.subject, "s2");
     assert.equal(findCommitByOid(commits, "deadbeef"), undefined);
+  });
+});
+
+describe("在文件树里打开文件夹：滚到哪", () => {
+  const base = { rowHeight: 24, viewHeight: 240, totalRows: 100 };
+  it("文件夹在视野最底下：挪到顶上，上面留两行，下面露出它里面的东西", () => {
+    assert.deepEqual(folderRevealScrollTop({ ...base, index: 9, childRows: 1, scrollTop: 0 }), { scrollTop: 7 * 24, tailPad: 0 });
+  });
+  it("已经在视野上部、整块看得见：不动", () => {
+    assert.deepEqual(folderRevealScrollTop({ ...base, index: 2, childRows: 3, scrollTop: 0 }), { scrollTop: 0, tailPad: 0 });
+  });
+  it("在上面看不见：同样挪到顶上留两行；靠近开头时不滚成负的", () => {
+    assert.deepEqual(folderRevealScrollTop({ ...base, index: 20, childRows: 2, scrollTop: 40 * 24 }), { scrollTop: 18 * 24, tailPad: 0 });
+    assert.deepEqual(folderRevealScrollTop({ ...base, index: 1, childRows: 50, scrollTop: 30 * 24 }), { scrollTop: 0, tailPad: 0 });
+  });
+  it("快到末尾滚不上去：末尾垫一段空白，照样摆到顶上", () => {
+    assert.deepEqual(folderRevealScrollTop({ ...base, index: 98, childRows: 1, scrollTop: 0 }), { scrollTop: 96 * 24, tailPad: 96 * 24 + 240 - 100 * 24 });
+  });
+  it("展开出来的行：紧跟其后、路径在它下面的才算", () => {
+    const rows = [{ path: "a" }, { path: "a/x" }, { path: "a/y" }, { path: "ab" }, { path: "a/z" }];
+    assert.equal(folderChildRows(rows, 0), 2);
+    assert.equal(folderChildRows(rows, 3), 0);
   });
 });

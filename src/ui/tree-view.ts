@@ -7,6 +7,7 @@
  */
 import { clampPopoverLeft, classifyTreeItemIcon } from "../core/files-state.ts";
 import { formatCount, splitFileNameForEllipsis } from "../core/format.ts";
+import { folderRevealScrollTop } from "../core/open-follow.ts";
 import { computeTreeKeyAction, type FlatTreeRow } from "../core/tree.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { dismissPopover } from "./page-runtime.ts";
@@ -146,6 +147,15 @@ export class FileTreeView {
 
   get scrollTop(): number { return this.listEl.scrollTop; }
   setScrollTop(top: number): void { this.listEl.scrollTop = Math.max(0, top); }
+
+  /** 打开文件夹：按 folderRevealScrollTop 摆到顶上、露出它展开的内容（open-follow.ts） */
+  revealFolder(index: number, childRows: number): void {
+    const r = folderRevealScrollTop({
+      index, childRows, rowHeight: TREE_ROW_HEIGHT, viewHeight: this.listEl.clientHeight || 400,
+      scrollTop: this.listEl.scrollTop, totalRows: this.rows.length,
+    });
+    this.vlist.scrollToTop(r.scrollTop, r.tailPad);
+  }
   mountedRowCount(): number { return this.vlist.mountedRowCount(); }
 
   syncSettings(showIgnored: boolean, showHidden: boolean): void {

@@ -24,6 +24,8 @@ export class VirtualList<T> {
   private readonly onClick?: (item: T, index: number, ev: MouseEvent) => void;
 
   private items: readonly T[] = [];
+  /** 末尾临时垫的空白：让靠近末尾的一行也能滚到顶上（打开文件夹时用）；滚回去用不着了就撤 */
+  private tailPad = 0;
   private readonly mounted = new Map<number, HTMLElement>();
   private readonly mountedItems = new Map<number, T>();
   private rafId = 0;
@@ -69,6 +71,15 @@ export class VirtualList<T> {
     this.items = items;
     if (!preserveScroll) this.container.scrollTop = 0;
     this.renderNow(true, false);
+  }
+
+  /** 先垫好末尾空白、再滚到 top（打开文件夹时，folderRevealScrollTop 算好的两样） */
+  scrollToTop(top: number, tailPad: number): void {
+    // 只加不减：这次不用挪（算出来 0）时别把上次垫的撤了，撤由滚回去时的 renderNow 管
+    this.tailPad = Math.max(this.tailPad, tailPad);
+    this.spacer.style.height = `${this.items.length * this.rowHeight + this.tailPad}px`;
+    this.container.scrollTop = Math.max(0, top);
+    this.renderNow(false, false);
   }
 
   scrollToIndex(index: number): void {
@@ -132,7 +143,8 @@ export class VirtualList<T> {
       this.overscan,
     );
 
-    this.spacer.style.height = `${win.totalHeight}px`;
+    if (this.tailPad > 0 && this.container.scrollTop + viewH <= win.totalHeight) this.tailPad = 0;
+    this.spacer.style.height = `${win.totalHeight + this.tailPad}px`;
     this.viewport.style.transform = `translate3d(0, ${win.offsetY}px, 0)`;
 
     if (!force && win.start === this.lastStart && win.end === this.lastEnd) return;

@@ -179,6 +179,11 @@ const host = new SessionViewHost({
   },
   onExecuteOpen: async (ev) => {
     if (ev.target.kind === "file") {
+      // 交来的「文件」其实是文件夹（agent 给的路径、老宿主）：转给文件树展开，不在预览里报「不是普通文件」
+      if (ev.source !== "follow" && (await isFolder(ev.target.path))) {
+        host.openInSession({ kind: "folder", project: ev.target.project, path: ev.target.path });
+        return;
+      }
       await openFile(ev.target.path, {
         preserveScroll: false, ...(ev.target.line ? { line: ev.target.line } : {}), source: ev.source, tab: "content",
       });
@@ -211,6 +216,15 @@ const host = new SessionViewHost({
     };
   },
 });
+
+async function isFolder(relPath: string): Promise<boolean> {
+  try {
+    const st = (await api.workspace.stat(host.project, [relPath]))[0];
+    return !!st && !("missing" in st) && st.kind === "dir";
+  } catch {
+    return false;
+  }
+}
 
 const stateBucket = new PersistedBucket(ctx, PREVIEW_VIEW_STATE_KEY, host.session, parsePreviewSessionState);
 

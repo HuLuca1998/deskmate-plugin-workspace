@@ -197,6 +197,8 @@ export interface WorkspaceGitApi {
 /** 「打开」的目标：路径是项目内相对路径 */
 export type OpenTarget =
   | { kind: "file"; project: string; path: string; line?: number }
+  /** 一个文件夹：在文件树里展开并选中（插件接口 2.1） */
+  | { kind: "folder"; project: string; path: string }
   | { kind: "gitDiff"; project: string; path: string; commit?: string }
   | { kind: "commit"; project: string; oid: string }
   | { kind: "branch"; project: string; name: string };
