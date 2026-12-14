@@ -52,9 +52,21 @@
 .crumb-btn.is-current {
   color: var(--foreground);
   font-weight: 600;
-  flex: 0 1 auto;
+  /* 窄的时候只缩祖先目录，文件名不参与收缩、最多占满一行（找茬「打开」#5）；
+     真窄到一行放不下时由 compact 把祖先折成「…」，文件名自己再省略中间 */
+  flex: 0 0 auto;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
+}
+/* 祖先目录：比文件名先缩（收缩权重 1000:1，文件名几乎不动），缩到 3 个字宽带省略号 */
+.crumb-btn:not(.is-current):not(.crumb-ellipsis) {
+  flex: 0 1000 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
 }
 .crumb-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumb-tail { flex-shrink: 0; white-space: nowrap; }
