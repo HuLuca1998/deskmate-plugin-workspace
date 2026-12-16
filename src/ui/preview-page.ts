@@ -1,4 +1,3 @@
-import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 预览会话视图入口（preview.html）：
  * - 接收对话/树/Git 经 ctx.open 送来的 file 与 gitDiff（含工作区 Diff 与提交内 Diff）目标；
@@ -20,6 +19,7 @@ import {
 } from "../core/session-state.ts";
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { connect, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
+import { createWorkspace } from "../sdk/workspace.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { buildStateView, currentSelectionText, dismissPopover, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
 import { PreviewBreadcrumbs } from "./preview-crumbs.ts";
@@ -61,13 +61,21 @@ const setBtnActive = (btn: HTMLButtonElement, active: boolean) => {
   btn.setAttribute("aria-pressed", String(active));
 };
 
-const backWorkingBtn = Object.assign(el("button", "back-working-btn"), { type: "button", hidden: true });
-backWorkingBtn.append(icon("corner-up-left", "ic-xs"), el("span", "", "回当前"));
-backWorkingBtn.addEventListener("click", () => {
+const backToWorking = () => {
   if (!currentFilePath) return;
   onUserInteract();
   void openFile(currentFilePath, { preserveScroll: false, tab: "content", source: "user" });
-});
+};
+
+const reopenCurrent = async (preserveScroll: boolean) => {
+  if (!currentFilePath) return;
+  if (activeTab === "commit-file" && currentCommitOid) await openCommitDiff(currentFilePath, currentCommitOid);
+  else await openFile(currentFilePath, { preserveScroll, tab: activeTab });
+};
+
+const backWorkingBtn = Object.assign(el("button", "back-working-btn"), { type: "button", hidden: true });
+backWorkingBtn.append(icon("corner-up-left", "ic-xs"), el("span", "", "回当前"));
+backWorkingBtn.addEventListener("click", backToWorking);
 
 const contentTabBtn = iconButton("file-code", "查看文件内容", () => setTab("content"), "seg-pill-btn");
 const diffTabBtn = iconButton("git-diff", "查看此文件对 HEAD 的改动", () => setTab("diff"), "seg-pill-btn");
@@ -89,8 +97,7 @@ followBtn.addEventListener("click", () => {
 const wrapBtn = iconButton("wrap", "切换代码自动换行", () => toggleWordWrap());
 const refreshCurrent = () => {
   if (!currentFilePath) return;
-  if (activeTab === "commit-file" && currentCommitOid) void openCommitDiff(currentFilePath, currentCommitOid);
-  else void openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
+  void reopenCurrent(true);
   void host.requestGitStatus(0, 0);
 };
 const refreshBtn = iconButton("refresh", "刷新当前文件与改动", refreshCurrent);
@@ -164,8 +171,7 @@ const host = new SessionViewHost({
   },
   onDefaultAfterLoad: async (_projectId, keepSelection) => {
     if (keepSelection && currentFilePath) {
-      if (activeTab === "commit-file" && currentCommitOid) await openCommitDiff(currentFilePath, currentCommitOid);
-      else await openFile(currentFilePath, { preserveScroll: true, tab: activeTab });
+      await reopenCurrent(true);
       return;
     }
     if (restoredState?.filePath) {
@@ -321,6 +327,9 @@ const isRenderedMarkdownCapable = () => {
   return ok?.previewer.id === "markdown" && !(ok.data as { plainFallback?: boolean }).plainFallback;
 };
 
+const canToggleWordWrap = () =>
+  activeTab === "content" && isCodeLikeLoaded() && (!isRenderedMarkdownCapable() || mdMode === "source");
+
 function syncToolbar(): void {
   const hasFile = host.mode === "ready" && Boolean(currentFilePath);
   const isCommitMode = hasFile && activeTab === "commit-file" && Boolean(currentCommitOid);
@@ -341,8 +350,7 @@ function syncToolbar(): void {
   setBtnActive(mdRenderBtn, mdMode === "rendered");
   setBtnActive(mdSourceBtn, mdMode === "source");
 
-  const canWrap = hasFile && activeTab === "content" && isCodeLikeLoaded() && (!showMdSeg || mdMode === "source");
-  wrapBtn.hidden = isNarrowBar || !canWrap;
+  wrapBtn.hidden = isNarrowBar || !hasFile || !canToggleWordWrap();
   wrapBtn.classList.toggle("is-on", settings.wordWrap);
   wrapBtn.setAttribute("aria-pressed", String(settings.wordWrap));
   refreshBtn.hidden = isNarrowBar || !hasFile;
@@ -356,8 +364,7 @@ function openMoreMenu(): void {
   pop.style.left = `${clampPopoverLeft(rect.right - 172, window.innerWidth, 172)}px`;
   pop.style.top = `${rect.bottom + 4}px`;
 
-  const canWrap = activeTab === "content" && isCodeLikeLoaded() && (!isRenderedMarkdownCapable() || mdMode === "source");
-  if (canWrap) {
+  if (canToggleWordWrap()) {
     const wrapItem = Object.assign(el("button", "menu-item"), { type: "button" });
     wrapItem.setAttribute("role", "menuitemcheckbox");
     wrapItem.setAttribute("aria-checked", String(settings.wordWrap));
@@ -385,15 +392,10 @@ function closeMoreMenu(immediate = false): void {
 function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideScrollTop?: number): void {
   if (!currentFilePath) { renderEmpty(); return; }
   if (activeTab === "commit-file" && currentCommitOid) {
-    const back = () => {
-      if (!currentFilePath) return;
-      onUserInteract();
-      void openFile(currentFilePath, { preserveScroll: false, tab: "content", source: "user" });
-    };
     if (!isValidCommitOid(currentCommitOid)) {
-      stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, back);
+      stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, backToWorking);
     } else {
-      void stageView.renderCommitDiff(api, host.project, currentFilePath, currentCommitOid, back, previewAbort?.signal);
+      void stageView.renderCommitDiff(api, host.project, currentFilePath, currentCommitOid, backToWorking, previewAbort?.signal);
     }
     return;
   }

@@ -15,7 +15,7 @@ import { el, iconButton } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 
 /** 构建窄屏顶栏两段切换按钮。 */
-export function makeNarrowTab(label: string, onClick: () => void) {
+function makeNarrowTab(label: string, onClick: () => void) {
   const btn = Object.assign(el("button", "seg-btn"), { type: "button" });
   btn.setAttribute("role", "tab");
   const badge = Object.assign(el("span", "seg-count mono"), { hidden: true });

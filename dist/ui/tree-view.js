@@ -9,10 +9,11 @@ import { clampPopoverLeft, classifyTreeItemIcon } from "../core/files-state.js";
 import { formatCount, splitFileNameForEllipsis } from "../core/format.js";
 import { folderRevealScrollTop } from "../core/open-follow.js";
 import { computeTreeKeyAction } from "../core/tree.js";
+import { FloatingContextMenu } from "./context-menu.js";
 import { el, icon, iconButton } from "./icons.js";
 import { dismissPopover } from "./page-runtime.js";
 import { VirtualList } from "./virtual-list.js";
-export const TREE_ROW_HEIGHT = 24;
+const TREE_ROW_HEIGHT = 24;
 const INDENT_STEP = 12;
 export class FileTreeView {
     rootEl = el("div", "tree-root");
@@ -34,9 +35,7 @@ export class FileTreeView {
     showIgnored = false;
     showHidden = true;
     morePopover = null;
-    ctxPopover = null;
-    ctxReturnFocus = null;
-    onDocPointerDown;
+    ctxMenu = new FloatingContextMenu();
     onDocClick;
     onGlobalKey;
     constructor(callbacks) {
@@ -95,11 +94,14 @@ export class FileTreeView {
         actions.append(this.locateBtn, collapseBtn, this.moreBtn);
         bar.append(filterBox, actions);
         this.listEl.setAttribute("role", "tree");
-        this.listEl.addEventListener("contextmenu", (ev) => this.handleContextMenu(ev));
-        this.listEl.addEventListener("scroll", () => this.closeContextMenu(false, true), { passive: true });
         this.listEl.setAttribute("aria-label", "项目文件树");
+        this.listEl.addEventListener("contextmenu", (ev) => this.handleContextMenu(ev));
         this.listEl.addEventListener("keydown", (ev) => this.handleTreeKeyDown(ev));
-        this.listEl.addEventListener("scroll", () => this.callbacks.onScrollChange(this.listEl.scrollTop), { passive: true });
+        this.listEl.addEventListener("scroll", () => {
+            if (this.ctxMenu.isOpen)
+                this.ctxMenu.close(false, true);
+            this.callbacks.onScrollChange(this.listEl.scrollTop);
+        }, { passive: true });
         this.vlist = new VirtualList({
             container: this.listEl,
             rowHeight: TREE_ROW_HEIGHT,
@@ -115,36 +117,14 @@ export class FileTreeView {
             },
         });
         this.rootEl.append(bar, this.listEl, this.footEl);
-        this.onDocPointerDown = (ev) => {
-            if (this.ctxPopover && !this.ctxPopover.contains(ev.target)) {
-                this.closeContextMenu(false);
-            }
-        };
         this.onDocClick = (ev) => {
             if (this.morePopover && !this.morePopover.contains(ev.target) && ev.target !== this.moreBtn) {
                 this.closeMoreMenu();
             }
         };
         this.onGlobalKey = (ev) => {
-            if (this.ctxPopover) {
-                if (ev.key === "Escape") {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    this.closeContextMenu(true);
-                    return;
-                }
-                if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-                    ev.preventDefault();
-                    const btns = [...this.ctxPopover.querySelectorAll(".menu-item")];
-                    if (btns.length === 0)
-                        return;
-                    const cur = btns.indexOf(document.activeElement);
-                    const delta = ev.key === "ArrowDown" ? 1 : -1;
-                    const next = cur < 0 ? (delta > 0 ? 0 : btns.length - 1) : (cur + delta + btns.length) % btns.length;
-                    btns[next]?.focus();
-                    return;
-                }
-            }
+            if (this.ctxMenu.isOpen)
+                return;
             if (ev.key === "Escape" && this.morePopover) {
                 this.closeMoreMenu();
                 return;
@@ -158,7 +138,6 @@ export class FileTreeView {
                 this.filterInput.select();
             }
         };
-        document.addEventListener("pointerdown", this.onDocPointerDown, true);
         document.addEventListener("click", this.onDocClick);
         document.addEventListener("keydown", this.onGlobalKey, true);
     }
@@ -237,8 +216,7 @@ export class FileTreeView {
         if (this.filterTimer !== null)
             clearTimeout(this.filterTimer);
         this.closeMoreMenu(true);
-        this.closeContextMenu(false, true);
-        document.removeEventListener("pointerdown", this.onDocPointerDown, true);
+        this.ctxMenu.dispose();
         document.removeEventListener("click", this.onDocClick);
         document.removeEventListener("keydown", this.onGlobalKey, true);
         this.vlist.dispose();
@@ -319,7 +297,6 @@ export class FileTreeView {
     }
     openContextMenu(row, x, y, returnFocus) {
         this.closeMoreMenu(true);
-        this.closeContextMenu(false, true);
         this.setHighlightPath(row.path);
         const pop = el("div", "menu-popover tree-ctx-menu");
         pop.setAttribute("role", "menu");
@@ -332,7 +309,7 @@ export class FileTreeView {
             btn.dataset.treeAction = actionId;
             btn.append(icon(ic, "ic-xs"), el("span", "menu-item-label", label));
             btn.addEventListener("click", () => {
-                this.closeContextMenu(false, true);
+                this.ctxMenu.close(false, true);
                 onClick();
             });
             pop.appendChild(btn);
@@ -352,29 +329,7 @@ export class FileTreeView {
                 addItem("folder-open", "在访达中显示", "reveal", () => this.callbacks.onRevealInFinder?.(row.path));
             }
         }
-        document.body.appendChild(pop);
-        const rect = pop.getBoundingClientRect();
-        const width = Math.max(176, Math.round(rect.width));
-        const height = Math.max(40, Math.round(rect.height));
-        pop.style.left = `${clampPopoverLeft(x, window.innerWidth, width)}px`;
-        pop.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`;
-        this.ctxPopover = pop;
-        this.ctxReturnFocus = returnFocus;
-        pop.querySelector(".menu-item")?.focus();
-    }
-    closeContextMenu(restoreFocus, immediate = false) {
-        const prev = this.ctxPopover;
-        const focusBack = this.ctxReturnFocus;
-        this.ctxPopover = null;
-        this.ctxReturnFocus = null;
-        if (prev) {
-            if (immediate)
-                prev.remove();
-            else
-                dismissPopover(prev);
-        }
-        if (restoreFocus && focusBack?.isConnected)
-            focusBack.focus();
+        this.ctxMenu.open(pop, { x, y, minWidth: 176, returnFocusEl: returnFocus });
     }
     openMoreMenu() {
         const pop = el("div", "menu-popover");

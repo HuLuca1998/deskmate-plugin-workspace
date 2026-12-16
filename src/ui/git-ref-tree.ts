@@ -20,7 +20,7 @@ import { renderRefTreeRow } from "./git-ref-row.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { VirtualList } from "./virtual-list.ts";
 
-export const REF_ROW_HEIGHT = 24;
+const REF_ROW_HEIGHT = 24;
 
 export interface RefContextMenuEvent {
   row: RefTreeRow;
@@ -31,7 +31,7 @@ export interface RefContextMenuEvent {
   returnFocusEl: HTMLElement | null;
 }
 
-export interface RefTreeCallbacks {
+interface RefTreeCallbacks {
   onExpandedChange: (expanded: string[]) => void;
   onScrollChange: (scrollTop: number) => void;
   onSelectHead: () => void;

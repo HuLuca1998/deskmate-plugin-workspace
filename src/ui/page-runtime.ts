@@ -68,7 +68,7 @@ export function buildStateView(opts: {
 }
 
 /** 读出当前视图所属的对话与项目；优先取 SDK 提供的 ctx.view，缺失时兜底读 URL 参数。 */
-export function resolveViewContext(ctx: PluginContext, fallbackId: SessionViewId): ViewContext | null {
+function resolveViewContext(ctx: PluginContext, fallbackId: SessionViewId): ViewContext | null {
   if (ctx.view?.session && ctx.view?.project) return ctx.view;
   const q = new URLSearchParams(location.search);
   const session = q.get("session")?.trim();
@@ -77,7 +77,7 @@ export function resolveViewContext(ctx: PluginContext, fallbackId: SessionViewId
   return session && project ? { id, session, project } : null;
 }
 
-export interface SessionViewHostOptions {
+interface SessionViewHostOptions {
   ctx: PluginContext;
   viewId: SessionViewId;
   overlayEl: HTMLElement;
@@ -116,7 +116,6 @@ export class SessionViewHost {
   private readonly offVis: () => void;
   private readonly offGitStatus: () => void;
   private readonly onSelection = () => this.scheduleView(150);
-
 
   constructor(opts: SessionViewHostOptions) {
     this.opts = opts;

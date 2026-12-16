@@ -43,7 +43,7 @@ export async function fetchTargetDiff(
   return { parsed, truncated };
 }
 
-/** 读取某次历史提交内单个文件的补丁（插件接口 1.10）。 */
+/** 读取某次历史提交内单个文件的补丁。 */
 export async function fetchCommitFileDiff(
   api: ReturnType<typeof createWorkspace>,
   projectId: string,

@@ -1,4 +1,3 @@
-import type { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 预览视图内容舞台（preview.html 使用）：
  * - 统一承载三种内容：文件内容（代码 / Markdown 渲染与源码 / 图片 / CSV / 兜底卡）、对 HEAD 改动（行内 Diff）、提交内文件；
@@ -13,6 +12,7 @@ import { languageDisplayName, tokenizeLine, type LanguageId, type LineState } fr
 import { isMarkdownFile } from "../core/markdown.ts";
 import { computeLineScrollTop, computeVisibleLines, pickGitDiffForPath } from "../core/open-follow.ts";
 import { isNotFoundError, isTooLargeError, type WorkspaceApi } from "../sdk/deskmate.ts";
+import type { createWorkspace } from "../sdk/workspace.ts";
 import { el, icon, type IconName } from "./icons.ts";
 import { buildMarkdownDocument } from "./markdown-view.ts";
 import { buildStateView, type StateTone } from "./page-runtime.ts";
@@ -25,31 +25,31 @@ const WORD_WRAP_LINE_CAP = 4000;
 export type MarkdownViewMode = "rendered" | "source";
 export type PreviewTab = "content" | "diff" | "commit-file";
 
-export interface PreviewLoadIO { workspace: WorkspaceApi; projectId: string; path: string; signal?: AbortSignal; }
-export interface PreviewCallbacks {
+interface PreviewLoadIO { workspace: WorkspaceApi; projectId: string; path: string; signal?: AbortSignal; }
+interface PreviewCallbacks {
   resolveImageUrl: (relPath: string) => Promise<string>;
   onOpenInternalFile: (relPath: string, line?: number) => void;
   onScrollSettle: () => void;
   onUserInteract: () => void;
 }
-export interface PreviewMountOpts {
+interface PreviewMountOpts {
   path: string; mode: string; wordWrap: boolean; preserveScroll: boolean; savedScrollTop: number; animateSwap: boolean;
   callbacks: PreviewCallbacks; attachScroller: (el: HTMLElement) => void;
   setBanner: (text: string | null) => void; setFooter: (left: string, right: string) => void;
 }
-export interface PreviewHandle {
+interface PreviewHandle {
   update?: (opts: PreviewMountOpts) => void;
   view?: () => { lines?: [number, number]; totalLines?: number; mountedLines?: number };
   scrollToLine?: (line: number) => void;
   dispose: () => void;
 }
-export interface Previewer<T = unknown> {
+interface Previewer<T = unknown> {
   id: string; match: (path: string) => boolean; icon: IconName; label: (path: string, data?: T) => string;
   modes?: readonly string[];
   load: (io: PreviewLoadIO) => Promise<LoadedPreview<T>>;
   mount: (host: HTMLElement, data: T, opts: PreviewMountOpts) => PreviewHandle;
 }
-export interface InfoData { reason: "binary" | "too-large" | "missing" | "error"; path: string; size?: number; mtimeMs?: number; errorText?: string; }
+interface InfoData { reason: "binary" | "too-large" | "missing" | "error"; path: string; size?: number; mtimeMs?: number; errorText?: string; }
 export type LoadedPreview<T = unknown> =
   | { status: "ok"; previewer: Previewer<T>; data: T; path: string; dispose?: () => void }
   | { status: "info"; data: InfoData; path: string }
@@ -179,7 +179,7 @@ function mountTextPreview(host: HTMLElement, data: TextData, opts: PreviewMountO
   };
 }
 
-export const infoPreviewer: Previewer<InfoData> = {
+const infoPreviewer: Previewer<InfoData> = {
   id: "info", match: () => false, icon: "file", label: (p) => fileExt(p).slice(1).toUpperCase() || "文件",
   load: async (io) => ({ status: "info", path: io.path, data: { reason: "error", path: io.path } }),
   mount: (host, data, opts) => {
@@ -275,7 +275,7 @@ const codePreviewer: Previewer<TextData> = {
   mount: mountTextPreview,
 };
 
-export const PREVIEWERS: readonly Previewer<any>[] = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];
+const PREVIEWERS: readonly Previewer<any>[] = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];
 export const loadPreview = (io: PreviewLoadIO): Promise<LoadedPreview> =>
   (PREVIEWERS.find((p) => p.match(io.path)) ?? (codePreviewer as Previewer<any>)).load(io);
 
@@ -385,6 +385,42 @@ export class PreviewStageView {
     this.activeHandle = loaded.status === "info" ? infoPreviewer.mount(this.bodyEl, loaded.data, mountOpts) : loaded.previewer.mount(this.bodyEl, loaded.data, mountOpts);
   }
 
+  private mountDiffResult(
+    relPath: string,
+    parsed: import("../core/diff.ts").ParsedDiff,
+    truncated: boolean,
+    opts: {
+      clearLoaded?: boolean;
+      footerLeft: string;
+      footerRight: string;
+      binaryTitle: string;
+      emptyTitle: string;
+      emptyDesc: string;
+      extra?: HTMLElement[];
+    },
+  ): void {
+    this.clearActive();
+    if (opts.clearLoaded) this.activeLoaded = null;
+    this.activePath = relPath;
+    this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
+    this.setFooter(opts.footerLeft, opts.footerRight);
+    if (parsed.binary || parsed.empty) {
+      this.bodyEl.replaceChildren(buildStateView({
+        iconName: parsed.binary ? "file" : "git-diff",
+        title: parsed.binary ? opts.binaryTitle : opts.emptyTitle,
+        desc: parsed.binary ? "二进制文件不展示文本行内差异。" : opts.emptyDesc,
+        meta: relPath,
+        ...(opts.extra ? { extra: opts.extra } : {}),
+      }));
+      return;
+    }
+    const scroller = el("div", "diff-scroll is-swap");
+    this.bodyEl.replaceChildren(scroller);
+    this.attachScroller(scroller);
+    this.diffVList = new VirtualList({ container: scroller, rowHeight: DIFF_ROW_HEIGHT, overscan: 8, renderRow: renderDiffRowEl });
+    this.diffVList.setItems(parsed.rows, false);
+  }
+
   /** 切换至 Git 改动前先保留旧画面，待补丁就绪后一次性替换，避免闪白与抖动。 */
   async renderGitDiff(api: ReturnType<typeof createWorkspace>, projectId: string, relPath: string, gitStatus: ClassifiedGitStatus, signal?: AbortSignal): Promise<void> {
     const target = pickGitDiffForPath(gitStatus, relPath);
@@ -400,20 +436,13 @@ export class PreviewStageView {
     try {
       const res = await fetchTargetDiff(api, projectId, target, signal);
       if (!res || signal?.aborted) return;
-      const { parsed, truncated } = res;
-      this.clearActive(); this.activePath = relPath;
-      this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
-      this.setFooter(`${sectionLabel(target.section)} · +${parsed.additions} −${parsed.deletions}`, "相对 HEAD · 只读");
-      if (parsed.binary || parsed.empty) {
-        this.bodyEl.replaceChildren(buildStateView(parsed.binary
-          ? { iconName: "file", title: "二进制文件改动", desc: "二进制文件不展示文本行内差异。", meta: relPath }
-          : { iconName: "git-diff", title: "无文本差异内容", desc: "可能是文件权限变化、纯重命名或空文件。", meta: relPath }));
-        return;
-      }
-      const scroller = el("div", "diff-scroll is-swap");
-      this.bodyEl.replaceChildren(scroller); this.attachScroller(scroller);
-      this.diffVList = new VirtualList({ container: scroller, rowHeight: DIFF_ROW_HEIGHT, overscan: 8, renderRow: renderDiffRowEl });
-      this.diffVList.setItems(parsed.rows, false);
+      this.mountDiffResult(relPath, res.parsed, res.truncated, {
+        footerLeft: `${sectionLabel(target.section)} · +${res.parsed.additions} −${res.parsed.deletions}`,
+        footerRight: "相对 HEAD · 只读",
+        binaryTitle: "二进制文件改动",
+        emptyTitle: "无文本差异内容",
+        emptyDesc: "可能是文件权限变化、纯重命名或空文件。",
+      });
     } catch (err) {
       if (signal?.aborted) return;
       this.clearActive(); this.setBanner(null); this.setFooter(relPath, "Git 改动");
@@ -424,7 +453,7 @@ export class PreviewStageView {
     }
   }
 
-  /** 第三种预览模式（宿主 ≥1.10）：某次提交里这个文件的改动，就绪后一次性替换不闪白。 */
+  /** 历史提交文件改动模式：展示某次提交里单个文件的行内 Diff，就绪后一次性替换不闪白。 */
   async renderCommitDiff(
     api: ReturnType<typeof createWorkspace>,
     projectId: string,
@@ -435,72 +464,44 @@ export class PreviewStageView {
   ): Promise<void> {
     const short = commitOid.slice(0, 7);
     const makeBackBtn = () => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "state-link-btn";
-      btn.textContent = "查看这个文件现在的样子";
+      const btn = Object.assign(el("button", "state-link-btn", "查看这个文件现在的样子"), { type: "button" });
       btn.addEventListener("click", onBackToWorking);
       return btn;
     };
     try {
       const res = await fetchCommitFileDiff(api, projectId, relPath, commitOid, signal);
       if (!res || signal?.aborted) return;
-      const { parsed, truncated } = res;
-      this.clearActive();
-      this.activeLoaded = null;
-      this.activePath = relPath;
-      this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
-      this.setFooter(`提交 ${short} · +${parsed.additions} −${parsed.deletions}`, "历史提交改动 · 只读");
-      if (parsed.binary || parsed.empty) {
-        this.bodyEl.replaceChildren(buildStateView({
-          iconName: parsed.binary ? "file" : "git-diff",
-          title: parsed.binary ? `提交 ${short} 中的二进制文件改动` : `提交 ${short} 中无文本差异`,
-          desc: parsed.binary
-            ? "二进制文件不展示文本行内差异。"
-            : "可能是文件权限变化、纯重命名或该提交未改写此文件正文。",
-          meta: relPath,
-          extra: [makeBackBtn()],
-        }));
-        return;
-      }
-      const scroller = el("div", "diff-scroll is-swap");
-      this.bodyEl.replaceChildren(scroller);
-      this.attachScroller(scroller);
-      this.diffVList = new VirtualList({ container: scroller, rowHeight: DIFF_ROW_HEIGHT, overscan: 8, renderRow: renderDiffRowEl });
-      this.diffVList.setItems(parsed.rows, false);
+      this.mountDiffResult(relPath, res.parsed, res.truncated, {
+        clearLoaded: true,
+        footerLeft: `提交 ${short} · +${res.parsed.additions} −${res.parsed.deletions}`,
+        footerRight: "历史提交改动 · 只读",
+        binaryTitle: `提交 ${short} 中的二进制文件改动`,
+        emptyTitle: `提交 ${short} 中无文本差异`,
+        emptyDesc: "可能是文件权限变化、纯重命名或该提交未改写此文件正文。",
+        extra: [makeBackBtn()],
+      });
     } catch (err) {
       if (signal?.aborted) return;
-      this.clearActive();
-      this.activeLoaded = null;
-      this.setBanner(null);
+      this.clearActive(); this.activeLoaded = null; this.setBanner(null);
       this.setFooter(`${relPath} @ ${short}`, "历史提交改动");
       this.bodyEl.replaceChildren(buildStateView({
-        iconName: "alert",
-        tone: "danger",
-        title: `无法读取提交 ${short} 的改动`,
-        desc: formatApiError(err, "请稍后重试。"),
-        meta: relPath,
-        extra: [makeBackBtn()],
+        iconName: "alert", tone: "danger", title: `无法读取提交 ${short} 的改动`,
+        desc: formatApiError(err, "请稍后重试。"), meta: relPath, extra: [makeBackBtn()],
       }));
     }
   }
 
-  /** 第三种预览模式降级态（宿主 <1.10）：诚实说明当前宿主版本暂不支持读取提交内改动。 */
+  /** 提交号无效或无法读取时的兜底卡片。 */
   renderCommitFileUnsupported(oid: string, relPath: string, onBackToWorking: () => void): void {
     this.clearActive(); this.activeLoaded = null; this.activePath = relPath; this.setBanner(null);
     this.setFooter(`${relPath} @ ${oid.slice(0, 7)}`, "历史提交快照");
-    const backBtn = document.createElement("button");
-    backBtn.type = "button";
-    backBtn.className = "state-link-btn";
-    backBtn.textContent = "查看当前工作区版本";
+    const backBtn = Object.assign(el("button", "state-link-btn", "查看当前工作区版本"), { type: "button" });
     backBtn.addEventListener("click", onBackToWorking);
     this.bodyEl.replaceChildren(buildStateView({
-      iconName: "git-commit",
-      tone: "warn",
+      iconName: "git-commit", tone: "warn",
       title: `暂不支持直接读取提交 ${oid.slice(0, 7)} 的文件内容`,
       desc: "这一版还看不了某次提交里的文件和改动，后面的版本会补上。",
-      meta: relPath,
-      extra: [backBtn],
+      meta: relPath, extra: [backBtn],
     }));
   }
 }

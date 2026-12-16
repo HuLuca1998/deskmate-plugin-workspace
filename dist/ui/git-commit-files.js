@@ -3,7 +3,7 @@
  * - 基于 commit-file-tree.ts（复用 tree.ts 路径树与单孩子合并）按目录成树，根头写「N 个文件」，目录写「M 个文件」；
  * - 文件带类型图标（复用 files-state.ts classifyTreeItemIcon）、改名「旧 → 新」、二进制标签与增删行数；
  * - 右上角支持全部展开 / 全部折叠，24px 固定行高虚拟滚动承载 200+ 文件；
- * - 宿主不到 1.10 时保持「还看不到」诚实说明；多选提交时诚实展示「已选中 N 个提交」说明列表。
+ * - 多选提交时诚实展示「已选中 N 个提交」说明列表。
  */
 import { summarizeCommitFiles } from "../core/branch-history.js";
 import { defaultExpandedCommitDirs, flattenCommitFileTree, toggleCommitDirNode, } from "../core/commit-file-tree.js";
@@ -12,7 +12,7 @@ import { formatCount, shortOid, splitFileNameForEllipsis } from "../core/format.
 import { formatCommitTimestamp } from "../core/git-layout.js";
 import { el, icon, iconButton } from "./icons.js";
 import { VirtualList } from "./virtual-list.js";
-export const COMMIT_FILE_ROW_HEIGHT = 24;
+const COMMIT_FILE_ROW_HEIGHT = 24;
 const FILE_INDENT_STEP = 12;
 export class CommitFilesView {
     rootEl = el("div", "commit-files-box");

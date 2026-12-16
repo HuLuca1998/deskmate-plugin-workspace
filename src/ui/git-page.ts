@@ -1,5 +1,3 @@
-import { confirmPush } from "./git-push-dialog.ts";
-import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * Git 会话视图入口（git.html，照 GoLand 分支管理重构）：
  * - ≥860px 五块全展：最左竖排工具列 | 分支树 | 表格式提交日志 | 右上变更文件树 + 右下提交说明（分隔缝均可拖，宽度按项目记忆）；
@@ -24,6 +22,7 @@ import {
   connect, isNotGitRepoError, type PluginContext,
   type WorkspaceCommit, type WorkspaceStash,
 } from "../sdk/deskmate.ts";
+import { createWorkspace } from "../sdk/workspace.ts";
 import { GitCommitListView } from "./git-commit-list.ts";
 import { GitContextMenu } from "./git-context-menu.ts";
 import { GitDataStore, LOG_PAGE_SIZE } from "./git-data-store.ts";
@@ -32,6 +31,7 @@ import {
   applyGitPaneSizes, buildGitErrorView, buildGitSkeleton, buildNotRepoView,
   createHorizontalSplitter, createNarrowBar, dispatchRefMenuAction, registerGitDebugHooks, showRefTreeContextMenu,
 } from "./git-page-helpers.ts";
+import { confirmPush } from "./git-push-dialog.ts";
 import { GitRefTreeView, type RefContextMenuEvent } from "./git-ref-tree.ts";
 import { GitStatusBar, GitToolRail } from "./git-toolbar.ts";
 import { el } from "./icons.ts";
@@ -97,7 +97,6 @@ const refTreeView = new GitRefTreeView({
   onSelectHead: () => void switchHistoryTarget(null),
   onSelectBranch: (ref) => { void switchHistoryTarget(historyTargetFromRef(ref)); },
   onSelectWorktree: (wt) => {
-
     const t = historyTargetFromWorktree(wt);
     if (t !== "unavailable") { void switchHistoryTarget(t); return; }
     selectedStash = null; selectedCommits = []; uncommittedActive = false;
@@ -323,7 +322,6 @@ function selectStash(stash: WorkspaceStash): void {
 }
 
 async function jumpToCommitBranch(branchName: string): Promise<void> {
-
   const hit = resolveCommitBranchClick(branchName, store.refs);
   if (layoutState.refsCollapsed) { layoutState = { ...layoutState, refsCollapsed: false }; applyPaneSizes(); saveLayout(); }
   await switchHistoryTarget(hit.target);

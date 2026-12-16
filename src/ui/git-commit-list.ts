@@ -18,7 +18,7 @@ import { el, icon, iconButton, type IconName } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 import { VirtualList } from "./virtual-list.ts";
 
-export const COMMIT_ROW_HEIGHT = 26;
+const COMMIT_ROW_HEIGHT = 26;
 
 export interface CommitBranchChip {
   icon: IconName;
@@ -30,12 +30,12 @@ export interface CommitBranchChip {
   loading?: boolean;
 }
 
-export type CommitTableEntry =
+type CommitTableEntry =
   | { kind: "changes"; total: number; summary: string }
   | { kind: "commit"; commit: WorkspaceCommit }
   | { kind: "pager"; hasMore: boolean; loading: boolean; loadedCount: number; shownCount: number; filtering: boolean; error?: string };
 
-export interface CommitListCallbacks {
+interface CommitListCallbacks {
   onSelectUncommitted: () => void;
   onSelectCommits: (commits: WorkspaceCommit[], openOverlay: boolean) => void;
   onLoadMore: () => void;

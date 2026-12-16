@@ -1,5 +1,3 @@
-import { confirmPush } from "./git-push-dialog.js";
-import { createWorkspace } from "../sdk/workspace.js";
 /**
  * Git 会话视图入口（git.html，照 GoLand 分支管理重构）：
  * - ≥860px 五块全展：最左竖排工具列 | 分支树 | 表格式提交日志 | 右上变更文件树 + 右下提交说明（分隔缝均可拖，宽度按项目记忆）；
@@ -14,11 +12,13 @@ import { GitRefreshCoalescer, planGitInvalidation } from "../core/git-view.js";
 import { findCommitByOid } from "../core/open-follow.js";
 import { GIT_REF_EXPANDED_KEY, GIT_VIEW_STATE_KEY, parseGitSessionState, parseRefExpandedList, } from "../core/session-state.js";
 import { connect, isNotGitRepoError, } from "../sdk/deskmate.js";
+import { createWorkspace } from "../sdk/workspace.js";
 import { GitCommitListView } from "./git-commit-list.js";
 import { GitContextMenu } from "./git-context-menu.js";
 import { GitDataStore, LOG_PAGE_SIZE } from "./git-data-store.js";
 import { GitInspectorView } from "./git-inspector.js";
 import { applyGitPaneSizes, buildGitErrorView, buildGitSkeleton, buildNotRepoView, createHorizontalSplitter, createNarrowBar, dispatchRefMenuAction, registerGitDebugHooks, showRefTreeContextMenu, } from "./git-page-helpers.js";
+import { confirmPush } from "./git-push-dialog.js";
 import { GitRefTreeView } from "./git-ref-tree.js";
 import { GitStatusBar, GitToolRail } from "./git-toolbar.js";
 import { el } from "./icons.js";

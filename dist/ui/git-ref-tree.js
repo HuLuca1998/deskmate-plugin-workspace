@@ -12,7 +12,7 @@ import { computeTreeKeyAction } from "../core/tree.js";
 import { renderRefTreeRow } from "./git-ref-row.js";
 import { el, icon, iconButton } from "./icons.js";
 import { VirtualList } from "./virtual-list.js";
-export const REF_ROW_HEIGHT = 24;
+const REF_ROW_HEIGHT = 24;
 export class GitRefTreeView {
     rootEl = el("div", "ref-tree-root");
     listEl = el("div", "ref-tree-list");

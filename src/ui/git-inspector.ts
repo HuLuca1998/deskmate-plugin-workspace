@@ -21,7 +21,7 @@ import type { CommitDetailState } from "./git-data-store.ts";
 import { el, icon, iconButton } from "./icons.ts";
 import { buildStateView } from "./page-runtime.ts";
 
-export interface GitInspectorCallbacks {
+interface GitInspectorCallbacks {
   onCloseOverlay: () => void;
   onJumpCommit: (oid: string) => void;
   onSelectBranch: (branchName: string) => void;

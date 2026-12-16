@@ -8,7 +8,7 @@ import { clampNumber, REFS_WIDTH_MAX, REFS_WIDTH_MIN, resolveEffectiveWidths, RI
 import { el, iconButton } from "./icons.js";
 import { buildStateView } from "./page-runtime.js";
 /** 构建窄屏顶栏两段切换按钮。 */
-export function makeNarrowTab(label, onClick) {
+function makeNarrowTab(label, onClick) {
     const btn = Object.assign(el("button", "seg-btn"), { type: "button" });
     btn.setAttribute("role", "tab");
     const badge = Object.assign(el("span", "seg-count mono"), { hidden: true });

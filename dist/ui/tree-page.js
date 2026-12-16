@@ -1,4 +1,3 @@
-import { createWorkspace } from "../sdk/workspace.js";
 /**
  * 文件树会话视图入口（tree.html）：
  * - 固定绑定 ctx.view.session + ctx.view.project；
@@ -13,6 +12,7 @@ import { ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parseActiveFileMessage, par
 import { readSettings } from "../core/settings.js";
 import { FileTreeStore, parseGitIgnore } from "../core/tree.js";
 import { connect, isNotFoundError } from "../sdk/deskmate.js";
+import { createWorkspace } from "../sdk/workspace.js";
 import { el, iconButton } from "./icons.js";
 import { buildStateView, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
 import { FileTreeView } from "./tree-view.js";

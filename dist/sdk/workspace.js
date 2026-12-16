@@ -1,4 +1,4 @@
-export const WORKSPACE_CHANGED = "workspace.changed";
+const WORKSPACE_CHANGED = "workspace.changed";
 export function createWorkspace(ctx) {
     async function call(method, params = {}) {
         let result = await ctx.call(method, params);

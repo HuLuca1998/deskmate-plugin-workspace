@@ -14,6 +14,14 @@ const COMMIT_SEARCH_BATCH = 200;
 const COMMIT_SEARCH_MAX_BATCHES = 5;
 const FILES_CACHE_CAP = 100;
 const wrap = (p) => p.then((val) => ({ ok: true, val }), (err) => ({ ok: false, err }));
+function putBoundedCache(cache, key, value) {
+    cache.set(key, value);
+    if (cache.size > FILES_CACHE_CAP) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined)
+            cache.delete(oldest);
+    }
+}
 export class GitDataStore {
     repoInfo = null;
     classified = classifyGitStatus(null);
@@ -372,12 +380,7 @@ export class GitDataStore {
             const files = await this.git.commitFiles(projectId, { commit: cleanOid });
             if (token !== this.filesToken || projectId !== this.getProject())
                 return;
-            this.filesCache.set(cleanOid, files);
-            if (this.filesCache.size > FILES_CACHE_CAP) {
-                const oldest = this.filesCache.keys().next().value;
-                if (oldest)
-                    this.filesCache.delete(oldest);
-            }
+            putBoundedCache(this.filesCache, cleanOid, files);
             this.detailFilesState = { status: "ready", files };
             onUpdate(oid, this.detailFilesState);
         }
@@ -420,12 +423,7 @@ export class GitDataStore {
             const detail = await this.git.commit(projectId, { commit: cleanOid });
             if (token !== this.detailToken || projectId !== this.getProject())
                 return;
-            this.detailCache.set(cleanOid, detail);
-            if (this.detailCache.size > FILES_CACHE_CAP) {
-                const oldest = this.detailCache.keys().next().value;
-                if (oldest)
-                    this.detailCache.delete(oldest);
-            }
+            putBoundedCache(this.detailCache, cleanOid, detail);
             this.detailCommitState = { status: "ready", detail };
             onUpdate(oid, this.detailCommitState);
         }

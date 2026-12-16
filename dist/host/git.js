@@ -221,7 +221,7 @@ export class GitReader {
         ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
     }
     /**
-     * 一次提交的详情（插件接口 1.10）：说明全文，和它在哪些分支里（最多列 COMMIT_BRANCHES_MAX 个，另给总数）。
+     * 一次提交的详情：说明全文，和它在哪些分支里（最多列 COMMIT_BRANCHES_MAX 个，另给总数）。
      * 说明全文最多 64 KiB，超了截断。只给整仓库的项目。
      */
     async commit(r, commit) {
@@ -265,7 +265,7 @@ export class GitReader {
         };
     }
     /**
-     * 某次提交改了哪些文件、各增删多少行（插件接口 1.10）。合并提交按第一个父提交比，
+     * 某次提交改了哪些文件、各增删多少行。合并提交按第一个父提交比，
      * 第一个提交按「全是新增」算；和 log 一样只给整仓库的项目。
      */
     async commitFiles(r, commit) {
@@ -280,7 +280,7 @@ export class GitReader {
         ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
     }
     /**
-     * 一个文件的补丁：工作区或暂存区对 HEAD 的；给了 commit 就是那次提交里的（插件接口 1.10）。
+     * 一个文件的补丁：工作区或暂存区对 HEAD 的；给了 commit 就是那次提交里的。
      * 已删除文件也可查看；路径只做字符串边界校验。
      */
     async diff(r, rel, o) {

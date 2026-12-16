@@ -1,4 +1,3 @@
-import { createWorkspace } from "../sdk/workspace.ts";
 /**
  * 文件树会话视图入口（tree.html）：
  * - 固定绑定 ctx.view.session + ctx.view.project；
@@ -16,6 +15,7 @@ import {
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { FileTreeStore, type FlatTreeRow, type GitIgnoreRule, parseGitIgnore } from "../core/tree.ts";
 import { connect, isNotFoundError, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
+import { createWorkspace } from "../sdk/workspace.ts";
 import { el, iconButton } from "./icons.ts";
 import { buildStateView, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
 import { FileTreeView } from "./tree-view.ts";

@@ -12,7 +12,7 @@ import { applySelectionClick, emptySelection, orderedSelectedIds, pruneSelection
 import { el, icon, iconButton } from "./icons.js";
 import { buildStateView } from "./page-runtime.js";
 import { VirtualList } from "./virtual-list.js";
-export const COMMIT_ROW_HEIGHT = 26;
+const COMMIT_ROW_HEIGHT = 26;
 export class GitCommitListView {
     rootEl = el("div", "commit-pane");
     headEl = el("div", "col-head commit-head");

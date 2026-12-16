@@ -1,6 +1,6 @@
 import type { ApiLikeError, PluginContext, WorkspaceApi, WorkspaceGitApi, WorkspaceInvalidation } from "./deskmate.ts";
 
-export const WORKSPACE_CHANGED = "workspace.changed";
+const WORKSPACE_CHANGED = "workspace.changed";
 type Transport = Pick<PluginContext, "call" | "onMessage">;
 
 export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git: WorkspaceGitApi } {

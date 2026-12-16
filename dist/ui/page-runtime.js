@@ -52,7 +52,7 @@ export function buildStateView(opts) {
     return wrap;
 }
 /** 读出当前视图所属的对话与项目；优先取 SDK 提供的 ctx.view，缺失时兜底读 URL 参数。 */
-export function resolveViewContext(ctx, fallbackId) {
+function resolveViewContext(ctx, fallbackId) {
     if (ctx.view?.session && ctx.view?.project)
         return ctx.view;
     const q = new URLSearchParams(location.search);
