@@ -80,6 +80,20 @@ const treeView = new FileTreeView({
         host.openInSession({ kind: "file", project: host.project, path: filePath });
         host.pushViewNow();
     },
+    onOpenDefault: (relPath) => {
+        if (!host.project)
+            return;
+        void workspace.openDefault(host.project, relPath).catch((err) => {
+            console.error("[workspace/tree] openDefault failed", err);
+        });
+    },
+    onRevealInFinder: (relPath) => {
+        if (!host.project)
+            return;
+        void workspace.reveal(host.project, relPath).catch((err) => {
+            console.error("[workspace/tree] reveal failed", err);
+        });
+    },
     onScrollChange: () => { if (!filterQuery)
         persistState(); },
 });

@@ -7,6 +7,7 @@ import { GitReader, repoView } from "./git.js";
 import { GitCalls } from "./git-calls.js";
 import { GitWriter } from "./git-write.js";
 import { WorkspaceHub } from "./hub.js";
+import { openWithDefault, revealInFinder } from "./open-system.js";
 import { realRoot } from "./paths.js";
 import { PushRequests } from "./pushes.js";
 function record(value) {
@@ -122,6 +123,8 @@ export function registerWorkspace(ctx, watch) {
             : { binary: false, size: result.size, text: result.bytes.toString("utf8"), truncated: result.truncated };
     });
     files("content", (root, r) => readContent(root, text(r.path, "path")));
+    files("openDefault", (root, r) => openWithDefault(root, text(r.path, "path")));
+    files("reveal", (root, r) => revealInFinder(root, text(r.path, "path")));
     handle("workspace.watch", async (r) => {
         const id = text(r.project, "project");
         const token = r.subscription === undefined ? randomUUID() : text(r.subscription, "subscription");

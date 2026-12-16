@@ -34,6 +34,9 @@ export class FileTreeView {
     showIgnored = false;
     showHidden = true;
     morePopover = null;
+    ctxPopover = null;
+    ctxReturnFocus = null;
+    onDocPointerDown;
     onDocClick;
     onGlobalKey;
     constructor(callbacks) {
@@ -92,6 +95,8 @@ export class FileTreeView {
         actions.append(this.locateBtn, collapseBtn, this.moreBtn);
         bar.append(filterBox, actions);
         this.listEl.setAttribute("role", "tree");
+        this.listEl.addEventListener("contextmenu", (ev) => this.handleContextMenu(ev));
+        this.listEl.addEventListener("scroll", () => this.closeContextMenu(false, true), { passive: true });
         this.listEl.setAttribute("aria-label", "项目文件树");
         this.listEl.addEventListener("keydown", (ev) => this.handleTreeKeyDown(ev));
         this.listEl.addEventListener("scroll", () => this.callbacks.onScrollChange(this.listEl.scrollTop), { passive: true });
@@ -110,12 +115,36 @@ export class FileTreeView {
             },
         });
         this.rootEl.append(bar, this.listEl, this.footEl);
+        this.onDocPointerDown = (ev) => {
+            if (this.ctxPopover && !this.ctxPopover.contains(ev.target)) {
+                this.closeContextMenu(false);
+            }
+        };
         this.onDocClick = (ev) => {
             if (this.morePopover && !this.morePopover.contains(ev.target) && ev.target !== this.moreBtn) {
                 this.closeMoreMenu();
             }
         };
         this.onGlobalKey = (ev) => {
+            if (this.ctxPopover) {
+                if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    this.closeContextMenu(true);
+                    return;
+                }
+                if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+                    ev.preventDefault();
+                    const btns = [...this.ctxPopover.querySelectorAll(".menu-item")];
+                    if (btns.length === 0)
+                        return;
+                    const cur = btns.indexOf(document.activeElement);
+                    const delta = ev.key === "ArrowDown" ? 1 : -1;
+                    const next = cur < 0 ? (delta > 0 ? 0 : btns.length - 1) : (cur + delta + btns.length) % btns.length;
+                    btns[next]?.focus();
+                    return;
+                }
+            }
             if (ev.key === "Escape" && this.morePopover) {
                 this.closeMoreMenu();
                 return;
@@ -129,8 +158,9 @@ export class FileTreeView {
                 this.filterInput.select();
             }
         };
+        document.addEventListener("pointerdown", this.onDocPointerDown, true);
         document.addEventListener("click", this.onDocClick);
-        document.addEventListener("keydown", this.onGlobalKey);
+        document.addEventListener("keydown", this.onGlobalKey, true);
     }
     get scrollTop() { return this.listEl.scrollTop; }
     setScrollTop(top) { this.listEl.scrollTop = Math.max(0, top); }
@@ -207,8 +237,10 @@ export class FileTreeView {
         if (this.filterTimer !== null)
             clearTimeout(this.filterTimer);
         this.closeMoreMenu(true);
+        this.closeContextMenu(false, true);
+        document.removeEventListener("pointerdown", this.onDocPointerDown, true);
         document.removeEventListener("click", this.onDocClick);
-        document.removeEventListener("keydown", this.onGlobalKey);
+        document.removeEventListener("keydown", this.onGlobalKey, true);
         this.vlist.dispose();
     }
     patchHighlight() {
@@ -239,6 +271,15 @@ export class FileTreeView {
         const idx = Number(active.dataset.vidx);
         if (!Number.isInteger(idx))
             return;
+        if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+            const row = this.rows[idx];
+            if (!row || row.kind === "notice")
+                return;
+            ev.preventDefault();
+            const rect = active.getBoundingClientRect();
+            this.openContextMenu(row, rect.left + Math.min(rect.width / 2, 120), rect.bottom, active);
+            return;
+        }
         const navRows = this.rows.map((r) => ({
             depth: r.depth,
             expandable: r.kind === "dir",
@@ -262,6 +303,78 @@ export class FileTreeView {
             else
                 this.callbacks.onOpenFile(row.path);
         }
+    }
+    handleContextMenu(ev) {
+        const target = ev.target instanceof HTMLElement ? ev.target.closest("[data-vidx]") : null;
+        if (!target || !this.listEl.contains(target))
+            return;
+        const idx = Number(target.dataset.vidx);
+        if (!Number.isInteger(idx))
+            return;
+        const row = this.rows[idx];
+        if (!row || row.kind === "notice")
+            return;
+        ev.preventDefault();
+        this.openContextMenu(row, ev.clientX, ev.clientY, target);
+    }
+    openContextMenu(row, x, y, returnFocus) {
+        this.closeMoreMenu(true);
+        this.closeContextMenu(false, true);
+        this.setHighlightPath(row.path);
+        const pop = el("div", "menu-popover tree-ctx-menu");
+        pop.setAttribute("role", "menu");
+        pop.dataset.treeCtxPath = row.path;
+        const addItem = (ic, label, actionId, onClick) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "menu-item";
+            btn.setAttribute("role", "menuitem");
+            btn.dataset.treeAction = actionId;
+            btn.append(icon(ic, "ic-xs"), el("span", "menu-item-label", label));
+            btn.addEventListener("click", () => {
+                this.closeContextMenu(false, true);
+                onClick();
+            });
+            pop.appendChild(btn);
+        };
+        if (row.kind === "dir") {
+            addItem(row.expanded ? "chevron-down" : "chevron-right", row.expanded ? "折叠目录" : "展开目录", "toggle", () => this.callbacks.onToggleDir(row.path));
+        }
+        else {
+            addItem("eye", "在预览中打开", "preview", () => this.callbacks.onOpenFile(row.path));
+        }
+        if (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder) {
+            pop.appendChild(el("div", "menu-sep"));
+            if (this.callbacks.onOpenDefault) {
+                addItem("external-link", "用默认应用打开", "open-default", () => this.callbacks.onOpenDefault?.(row.path));
+            }
+            if (this.callbacks.onRevealInFinder) {
+                addItem("folder-open", "在访达中显示", "reveal", () => this.callbacks.onRevealInFinder?.(row.path));
+            }
+        }
+        document.body.appendChild(pop);
+        const rect = pop.getBoundingClientRect();
+        const width = Math.max(176, Math.round(rect.width));
+        const height = Math.max(40, Math.round(rect.height));
+        pop.style.left = `${clampPopoverLeft(x, window.innerWidth, width)}px`;
+        pop.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`;
+        this.ctxPopover = pop;
+        this.ctxReturnFocus = returnFocus;
+        pop.querySelector(".menu-item")?.focus();
+    }
+    closeContextMenu(restoreFocus, immediate = false) {
+        const prev = this.ctxPopover;
+        const focusBack = this.ctxReturnFocus;
+        this.ctxPopover = null;
+        this.ctxReturnFocus = null;
+        if (prev) {
+            if (immediate)
+                prev.remove();
+            else
+                dismissPopover(prev);
+        }
+        if (restoreFocus && focusBack?.isConnected)
+            focusBack.focus();
     }
     openMoreMenu() {
         const pop = el("div", "menu-popover");

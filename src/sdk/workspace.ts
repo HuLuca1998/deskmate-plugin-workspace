@@ -23,6 +23,8 @@ export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git:
       list: (project, dir, opts) => call("workspace.list", { project, dir, ...opts }),
       stat: (project, paths) => call("workspace.stat", { project, paths }),
       read: (project, path, opts) => call("workspace.read", { project, path, ...opts }),
+      openDefault: (project, path) => call("workspace.openDefault", { project, path }),
+      reveal: (project, path) => call("workspace.reveal", { project, path }),
       async contentUrl(project, path) {
         const { mime, base64 } = await call<{ mime: string; base64: string }>("workspace.content", { project, path });
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));

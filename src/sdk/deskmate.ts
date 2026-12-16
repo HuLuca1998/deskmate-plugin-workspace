@@ -137,6 +137,8 @@ export interface WorkspaceApi {
   stat(project: string, paths: string[]): Promise<WorkspaceStat[]>;
   read(project: string, path: string, opts?: { maxBytes?: number }): Promise<WorkspaceText>;
   contentUrl(project: string, path: string): Promise<string>;
+  openDefault(project: string, path: string): Promise<{ path: string }>;
+  reveal(project: string, path: string): Promise<{ path: string }>;
   watch(project: string, fn: (n: WorkspaceInvalidation) => void): () => void;
 }
 
