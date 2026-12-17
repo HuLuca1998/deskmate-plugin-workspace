@@ -96,6 +96,14 @@ const treeView = new FileTreeView({
             treeView.showNotice(`没能在访达中显示 ${baseName(relPath)}`);
         });
     },
+    onAddToChat: (relPath) => {
+        void ctx.chat?.addRef(relPath).catch((err) => {
+            console.error("[workspace/tree] addRef failed", err);
+            treeView.showNotice(`没能把 ${baseName(relPath)} 加到对话`);
+        });
+    },
+    // 旧宿主（2.4.0 以前）没有 chat；不在对话的工作台里（没有 view）也不给
+    addToChatAvailable: () => typeof ctx.chat?.addRef === "function" && !!ctx.view,
     // 旧宿主（2.2.0 以前）没有 inClient：宁可少给入口
     systemOpenAvailable: () => ctx.inClient?.() === true,
     onScrollChange: () => { if (!filterQuery)

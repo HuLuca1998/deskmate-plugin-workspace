@@ -336,6 +336,9 @@ export class FileTreeView {
         else {
             addItem("eye", "在预览中打开", "preview", () => this.callbacks.onOpenFile(row.path));
         }
+        if (this.callbacks.onAddToChat && this.callbacks.addToChatAvailable?.() === true) {
+            addItem("at-sign", "加到对话", "add-to-chat", () => this.callbacks.onAddToChat?.(row.path));
+        }
         const systemOpen = this.callbacks.systemOpenAvailable?.() === true;
         if (systemOpen && (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder)) {
             pop.appendChild(el("div", "menu-sep"));

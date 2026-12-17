@@ -34,6 +34,10 @@ interface TreeViewCallbacks {
    * 只在 macOS 客户端里给（宿主 product.md 第 117 条「只客户端有」）。每次开菜单时问，主题晚到也跟得上
    */
   systemOpenAvailable?: () => boolean;
+  /** 右键「加到对话」：把 `@路径` 放进这个视图所在对话的输入框（宿主插件接口 2.4.0 起） */
+  onAddToChat?: (relPath: string) => void;
+  /** 宿主给不给「加到对话」；旧宿主没有就不露入口 */
+  addToChatAvailable?: () => boolean;
   onScrollChange: (scrollTop: number) => void;
 }
 
@@ -354,6 +358,10 @@ export class FileTreeView {
       );
     } else {
       addItem("eye", "在预览中打开", "preview", () => this.callbacks.onOpenFile(row.path));
+    }
+
+    if (this.callbacks.onAddToChat && this.callbacks.addToChatAvailable?.() === true) {
+      addItem("at-sign", "加到对话", "add-to-chat", () => this.callbacks.onAddToChat?.(row.path));
     }
 
     const systemOpen = this.callbacks.systemOpenAvailable?.() === true;

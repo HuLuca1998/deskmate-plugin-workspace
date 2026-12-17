@@ -280,6 +280,13 @@ export interface PluginContext extends SharedContext {
   onTheme(fn: (theme: Theme) => void): Unsubscribe;
   /** 开在 macOS 客户端里（宿主插件接口 2.2.0 起）；旧宿主没有这个方法，调用方按 false 处理 */
   inClient?(): boolean;
+  /**
+   * 对话（宿主插件接口 2.4.0 起；旧宿主没有）：addRef 在主人点的这个窗口里，把 `@路径` 插进对话的输入框。
+   * session 不写用视图所在的对话；路径相对项目、或项目里的绝对路径。认不得、对话没开着时抛错
+   */
+  chat?: {
+    addRef(path: string, opts?: { session?: string }): Promise<{ session: string; path: string; dir?: true }>;
+  };
 }
 
 export interface BackendContext extends SharedContext {
