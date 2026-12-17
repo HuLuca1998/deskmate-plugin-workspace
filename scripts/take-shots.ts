@@ -185,6 +185,46 @@ await withPage(async (page) => {
   if (viewingRef !== "design/assets") throw new Error(`Expected branch click to view design/assets, got ${viewingRef}`);
 }, { width: 1400, height: 640 });
 
+// 2b. 文件树右键：「用默认应用打开 / 在访达中显示」只在客户端给（宿主插件接口 2.2.0 的 ctx.inClient()）；
+//     客户端点下去请求带着那一行的路径；网页端没有这两项；打不开时文件树底部浮一句提示
+for (const theme of ["dark", "light"] as const) {
+  await withPage(async (page) => {
+    await page.goto(`${baseUrl}?view=tree&theme=${theme}&embed=1`);
+    const fl = await waitFrameReady(page, ".tree-row");
+    const fileRow = fl.locator('.tree-row[aria-level]:not([aria-expanded])').first();
+    const filePath = await fileRow.getAttribute("title");
+    await fileRow.click({ button: "right" });
+    await fl.locator(".tree-ctx-menu").waitFor({ state: "visible", timeout: 5_000 });
+    const items = await fl.locator(".tree-ctx-menu [data-tree-action]").evaluateAll((els: Element[]) => els.map((e) => (e as HTMLElement).dataset.treeAction));
+    if (!items.includes("open-default") || !items.includes("reveal")) throw new Error(`Client tree menu missing system open items: ${items.join(",")}`);
+    await page.waitForTimeout(160);
+    await page.screenshot({ path: path.join(shotsDir, `state-tree-context-menu-${theme}.png`) });
+    await fl.locator('.tree-ctx-menu [data-tree-action="reveal"]').click();
+    await page.waitForTimeout(50);
+    const sent = await page.evaluate(() => (window as any).__DESKMATE_DEV_SYSTEM_OPEN__);
+    if (sent?.mode !== "reveal" || (filePath && sent.path !== filePath)) throw new Error(`Reveal request wrong: ${JSON.stringify(sent)} (row ${filePath})`);
+  }, { width: 420, height: 640 });
+}
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=tree&theme=dark&embed=1&shell=web`);
+  const fl = await waitFrameReady(page, ".tree-row");
+  await fl.locator(".tree-row").first().click({ button: "right" });
+  await fl.locator(".tree-ctx-menu").waitFor({ state: "visible", timeout: 5_000 });
+  const items = await fl.locator(".tree-ctx-menu [data-tree-action]").evaluateAll((els: Element[]) => els.map((e) => (e as HTMLElement).dataset.treeAction));
+  if (items.includes("open-default") || items.includes("reveal")) throw new Error(`Web tree menu should not offer system open: ${items.join(",")}`);
+}, { width: 420, height: 640 });
+await withPage(async (page) => {
+  await page.goto(`${baseUrl}?view=tree&theme=light&embed=1&fail=open`);
+  const fl = await waitFrameReady(page, ".tree-row");
+  await fl.locator('.tree-row[aria-level]:not([aria-expanded])').first().click({ button: "right" });
+  await fl.locator('.tree-ctx-menu [data-tree-action="open-default"]').click();
+  await fl.locator(".tree-notice.is-shown").waitFor({ state: "visible", timeout: 5_000 });
+  const text = await fl.locator(".tree-notice").innerText();
+  if (!text.startsWith("没能打开")) throw new Error(`Open failure notice wrong: ${text}`);
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: path.join(shotsDir, "state-tree-open-failed-light.png") });
+}, { width: 420, height: 640 });
+
 // 3. 右键菜单开着（本地分支右键：验证查看/更新/推送… 且不改变 viewingRef）
 await withPage(async (page) => {
   await page.goto(`${baseUrl}?view=git&theme=dark&embed=1`);

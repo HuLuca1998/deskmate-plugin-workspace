@@ -3,6 +3,7 @@
    ========================================================================== */
 
 .tree-root {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -190,3 +191,24 @@
   gap: 8px;
   height: 18px;
 }
+
+/* 打不开之类的短提示：浮在文件树底部，只动 opacity / transform */
+.tree-notice {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 28px;
+  padding: 6px 10px;
+  border-radius: calc(var(--radius, 8px) - 2px);
+  background: var(--popover, var(--card));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow: var(--shadow-tile, 0 0 0 1px var(--border));
+  font-size: 12px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity var(--dur-2, 160ms) var(--ease-out-soft, ease-out), transform var(--dur-2, 160ms) var(--ease-out-soft, ease-out);
+}
+.tree-notice.is-shown { opacity: 1; transform: none; }
+.tree-shell.is-compact-h .tree-notice { bottom: 6px; }
+@media (prefers-reduced-motion: reduce) { .tree-notice { transition: none; } }

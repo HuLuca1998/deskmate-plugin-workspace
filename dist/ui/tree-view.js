@@ -24,6 +24,9 @@ export class FileTreeView {
     locateBtn;
     moreBtn;
     footEl = el("footer", "tree-foot mono");
+    /** 一句短提示（打不开之类），几秒后自己收起；读屏软件会念 */
+    noticeEl = el("div", "tree-notice");
+    noticeTimer = null;
     vlist;
     callbacks;
     rows = [];
@@ -116,7 +119,9 @@ export class FileTreeView {
                     this.callbacks.onOpenFile(row.path);
             },
         });
-        this.rootEl.append(bar, this.listEl, this.footEl);
+        this.noticeEl.setAttribute("role", "status");
+        this.noticeEl.setAttribute("aria-live", "polite");
+        this.rootEl.append(bar, this.listEl, this.footEl, this.noticeEl);
         this.onDocClick = (ev) => {
             if (this.morePopover && !this.morePopover.contains(ev.target) && ev.target !== this.moreBtn) {
                 this.closeMoreMenu();
@@ -184,6 +189,17 @@ export class FileTreeView {
         }
     }
     scrollToIndex(index) { this.vlist.scrollToIndex(index); }
+    /** 在文件树底部浮一句短提示，4 秒后收起；再来一句就换掉 */
+    showNotice(text) {
+        if (this.noticeTimer !== null)
+            clearTimeout(this.noticeTimer);
+        this.noticeEl.textContent = text;
+        this.noticeEl.classList.add("is-shown");
+        this.noticeTimer = setTimeout(() => {
+            this.noticeTimer = null;
+            this.noticeEl.classList.remove("is-shown");
+        }, 4000);
+    }
     flashPath(relPath) {
         if (this.flashTimer !== null) {
             clearTimeout(this.flashTimer);
@@ -320,7 +336,8 @@ export class FileTreeView {
         else {
             addItem("eye", "在预览中打开", "preview", () => this.callbacks.onOpenFile(row.path));
         }
-        if (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder) {
+        const systemOpen = this.callbacks.systemOpenAvailable?.() === true;
+        if (systemOpen && (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder)) {
             pop.appendChild(el("div", "menu-sep"));
             if (this.callbacks.onOpenDefault) {
                 addItem("external-link", "用默认应用打开", "open-default", () => this.callbacks.onOpenDefault?.(row.path));

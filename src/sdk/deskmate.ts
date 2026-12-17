@@ -6,6 +6,8 @@ export interface Theme {
   scheme: "light" | "dark";
   locale: string;
   vars: Record<string, string>;
+  /** 开在 macOS 客户端里（宿主插件接口 2.2.0 起；旧宿主没有） */
+  client?: boolean;
 }
 
 export interface Frame {
@@ -276,6 +278,8 @@ export interface PluginContext extends SharedContext {
   };
   theme(): Theme | undefined;
   onTheme(fn: (theme: Theme) => void): Unsubscribe;
+  /** 开在 macOS 客户端里（宿主插件接口 2.2.0 起）；旧宿主没有这个方法，调用方按 false 处理 */
+  inClient?(): boolean;
 }
 
 export interface BackendContext extends SharedContext {

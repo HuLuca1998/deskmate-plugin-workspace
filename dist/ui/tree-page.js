@@ -5,7 +5,7 @@
  * - 收听同对话的 active-file / reveal-dir 广播自动展开、高亮并滚动定位（绝不抢焦点）；
  * - 按「对话 + 视图」在 ctx.data 记住展开目录与滚动位置（LRU 50）。
  */
-import { formatApiError } from "../core/format.js";
+import { baseName, formatApiError } from "../core/format.js";
 import { classifyGitStatus } from "../core/git-status.js";
 import { ancestorDirs, folderChildRows, rowIndexForPath } from "../core/open-follow.js";
 import { ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parseActiveFileMessage, parseRevealDirMessage, parseTreeSessionState, REVEAL_DIR_TOPIC, TREE_VIEW_STATE_KEY, } from "../core/session-state.js";
@@ -85,6 +85,7 @@ const treeView = new FileTreeView({
             return;
         void workspace.openDefault(host.project, relPath).catch((err) => {
             console.error("[workspace/tree] openDefault failed", err);
+            treeView.showNotice(`没能打开 ${baseName(relPath)}`);
         });
     },
     onRevealInFinder: (relPath) => {
@@ -92,8 +93,11 @@ const treeView = new FileTreeView({
             return;
         void workspace.reveal(host.project, relPath).catch((err) => {
             console.error("[workspace/tree] reveal failed", err);
+            treeView.showNotice(`没能在访达中显示 ${baseName(relPath)}`);
         });
     },
+    // 旧宿主（2.2.0 以前）没有 inClient：宁可少给入口
+    systemOpenAvailable: () => ctx.inClient?.() === true,
     onScrollChange: () => { if (!filterQuery)
         persistState(); },
 });

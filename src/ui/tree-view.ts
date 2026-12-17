@@ -29,6 +29,11 @@ interface TreeViewCallbacks {
   onOpenFile: (filePath: string) => void;
   onOpenDefault?: (relPath: string) => void;
   onRevealInFinder?: (relPath: string) => void;
+  /**
+   * 现在能不能给「用默认应用打开 / 在访达中显示」：这两项动的是跑服务那台电脑的桌面，
+   * 只在 macOS 客户端里给（宿主 product.md 第 117 条「只客户端有」）。每次开菜单时问，主题晚到也跟得上
+   */
+  systemOpenAvailable?: () => boolean;
   onScrollChange: (scrollTop: number) => void;
 }
 
@@ -42,6 +47,9 @@ export class FileTreeView {
   private readonly locateBtn: HTMLButtonElement;
   private readonly moreBtn: HTMLButtonElement;
   private readonly footEl = el("footer", "tree-foot mono");
+  /** 一句短提示（打不开之类），几秒后自己收起；读屏软件会念 */
+  private readonly noticeEl = el("div", "tree-notice");
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly vlist: VirtualList<FlatTreeRow>;
   private readonly callbacks: TreeViewCallbacks;
 
@@ -132,7 +140,9 @@ export class FileTreeView {
       },
     });
 
-    this.rootEl.append(bar, this.listEl, this.footEl);
+    this.noticeEl.setAttribute("role", "status");
+    this.noticeEl.setAttribute("aria-live", "polite");
+    this.rootEl.append(bar, this.listEl, this.footEl, this.noticeEl);
 
     this.onDocClick = (ev) => {
       if (this.morePopover && !this.morePopover.contains(ev.target as Node) && ev.target !== this.moreBtn) {
@@ -205,6 +215,17 @@ export class FileTreeView {
   }
 
   scrollToIndex(index: number): void { this.vlist.scrollToIndex(index); }
+
+  /** 在文件树底部浮一句短提示，4 秒后收起；再来一句就换掉 */
+  showNotice(text: string): void {
+    if (this.noticeTimer !== null) clearTimeout(this.noticeTimer);
+    this.noticeEl.textContent = text;
+    this.noticeEl.classList.add("is-shown");
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null;
+      this.noticeEl.classList.remove("is-shown");
+    }, 4000);
+  }
 
   flashPath(relPath: string): void {
     if (this.flashTimer !== null) { clearTimeout(this.flashTimer); this.flashTimer = null; }
@@ -335,7 +356,8 @@ export class FileTreeView {
       addItem("eye", "在预览中打开", "preview", () => this.callbacks.onOpenFile(row.path));
     }
 
-    if (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder) {
+    const systemOpen = this.callbacks.systemOpenAvailable?.() === true;
+    if (systemOpen && (this.callbacks.onOpenDefault || this.callbacks.onRevealInFinder)) {
       pop.appendChild(el("div", "menu-sep"));
       if (this.callbacks.onOpenDefault) {
         addItem("external-link", "用默认应用打开", "open-default", () => this.callbacks.onOpenDefault?.(row.path));

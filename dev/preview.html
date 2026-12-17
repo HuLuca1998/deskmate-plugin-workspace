@@ -176,6 +176,8 @@
       const projectId = params.get("project") || "deskmate";
       const embed = params.get("embed") === "1";
       const failMode = params.get("fail") || "";
+      // ?shell=web 模拟网页端（插件接口 2.2.0 的 ctx.inClient() 为 false）；默认当客户端
+      const inClientMode = params.get("shell") !== "web";
       const withConflict = params.get("conflict") === "1";
       const branchCount = Number(params.get("branches") || "0");
       const commitCount = Number(params.get("commits") || "0");
@@ -522,6 +524,7 @@
           },
           theme: themeObj,
           onTheme(fn) { themeListeners.add(fn); return () => themeListeners.delete(fn); },
+          inClient: () => inClientMode,
         };
         const { workspace, git, ...page } = ctx;
         const subscriptions = new Map();
@@ -532,6 +535,15 @@
           "workspace.stat": (r) => workspace.stat(r.project, r.paths),
           "workspace.read": (r) => workspace.read(r.project, r.path),
           "workspace.content": (r) => workspace.content(r.project, r.path),
+          // 本地预览不真去开访达：记下最后一次请求给截图脚本断言；?fail=open 模拟打不开
+          "workspace.openDefault": (r) => {
+            if (failMode === "open") throw apiErr(40408, "err.workspace.notFound", { path: r.path });
+            window.__DESKMATE_DEV_SYSTEM_OPEN__ = { mode: "default", path: r.path };
+          },
+          "workspace.reveal": (r) => {
+            if (failMode === "open") throw apiErr(40408, "err.workspace.notFound", { path: r.path });
+            window.__DESKMATE_DEV_SYSTEM_OPEN__ = { mode: "reveal", path: r.path };
+          },
           "workspace.watch": ({ project, subscription }) => {
             if (!watchListeners.has(project)) watchListeners.set(project, new Map());
             const set = watchListeners.get(project);
