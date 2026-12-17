@@ -141,7 +141,31 @@ export interface WorkspaceApi {
   contentUrl(project: string, path: string): Promise<string>;
   openDefault(project: string, path: string): Promise<{ path: string }>;
   reveal(project: string, path: string): Promise<{ path: string }>;
-  watch(project: string, fn: (n: WorkspaceInvalidation) => void): () => void;
+  /**
+   * 看着项目的变化：页面看得见时每隔 intervalMs（默认 1.5 秒）调一次便宜的 workspace.changes，变了才回调；
+   * 第一次查完先来一个 resyncRequired（补上没在看的这段时间）。interest 每次查之前取：要盯的目录、文件
+   */
+  watch(
+    project: string,
+    fn: (n: WorkspaceInvalidation) => void,
+    opts?: { interest?: () => WatchInterest; intervalMs?: number },
+  ): () => void;
+}
+
+/** 页面要盯的东西：目录（项目相对路径，"" 是根）看里面有没有增删改名，文件看内容改没改 */
+export interface WatchInterest {
+  dirs?: string[];
+  files?: string[];
+}
+
+/** workspace.changes 的回答：token 下次原样带回（页面不用懂它），changed 是比上次变了的；第一次查只给 token */
+export interface WorkspaceChangeResult {
+  token: unknown;
+  changed: null | {
+    invalidatedDirs: string[];
+    invalidatedFiles: string[];
+    git: { worktree: boolean; shared: boolean };
+  };
 }
 
 export type GitUpdateResult =
