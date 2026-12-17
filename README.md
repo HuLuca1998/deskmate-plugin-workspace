@@ -1,6 +1,6 @@
 # Deskmate「工作区」插件
 
-为 Deskmate 对话工作台提供三个可自由停靠、折叠与组合的会话视图（插件接口 `^2.1`）：
+为 Deskmate 对话工作台提供三个可自由停靠、折叠与组合的会话视图（插件接口 `^3.0`：没有常驻进程，页面和 agent 有调用时宿主才起插件的命令，闲 30 秒就退）：
 
 - **文件树视图（`tree.html`，默认停靠左侧）**
   - 单行 28px 工具条：筛选框（`/` 快捷聚焦，清空后恢复原展开状态与滚动位置）、定位当前文件、全部折叠与「更多」菜单（刷新、显示忽略文件、显示隐藏文件）。
@@ -19,11 +19,13 @@
   - 本地分支支持仅快进更新。推送确认框展示待推提交和改动文件树，强制推送需再确认一次。
 - **跨视图状态与给 agent 的工具（MCP）**
   - 各视图界面状态按「对话 + 视图」存入 `ctx.data`（LRU 最多保留 50 个对话），整页重载先出静态骨架、不闪白并恢复原状；同会话内通过交错领跑与 `git-status` 广播去重，避免三视图各自重复拉取 `git status`。
-  - 后台按 `session` 隔离记录各视图上报状态，`current_view` 只回答调用方所在对话正在看的内容，另提供 `open_file`、`show_changes`、`show_commit`。
+  - 各视图经 `ctx.session.set("view.<视图>", …)` 按对话把「正在看什么」报给宿主，`current_view` 按调用方的对话读回来，只回答那个对话；另提供 `open_file`、`show_changes`、`show_commit`。四个工具写在清单的 `tools` 里（构建时从 `src/core/agent-tools.ts` 生成），被调时跑同名命令。
+- **文件变了自动刷新**：视图看得见时每 1.5 秒调一次 `workspace.changes`（看不见就停）。它只 stat git 元数据（`HEAD`、`index`、引用目录、`packed-refs`）和视图报的目录、开着的文件，一次不到 1 毫秒；原地改了没盯着的文件只有 `git status` 看得出，它按上次花的时间隔着跑（花 20 毫秒的每次都跑，花 1 秒的隔 30 秒，最长 1 分钟），几个视图共用一次。上次看到的样子放在页面带回来的 token 里，命令本身不留状态。
+- **Git 写操作**：更新、推送预览、推送是长命令，清单 `commands` 里放宽了超时（300 / 300 / 600 秒），页面的调用一直等到做完。推送两步确认的计划写在插件缓存目录（`ctx.cacheDir/push-plans/`），预览和确认落在两个进程里也对得上；推送地址只存摘要，10 分钟作废。
 
 ## 权限说明
 
-- 插件后台以主人身份运行，从 Deskmate 的项目列表取得路径后直接读文件、监听改动和执行 Git 操作。安装审批适用于整台电脑，访问项目时无需逐个授权。
+- 插件的命令以主人身份运行，从 Deskmate 的项目列表取得路径后直接读文件、查改动和执行 Git 操作。安装审批适用于整台电脑，访问项目时无需逐个授权。
 - `permissions.tools: true` 向 Deskmate MCP 网关登记工作台联动工具。
 
 ## 依赖说明
@@ -36,7 +38,7 @@
 ```bash
 npm test                                    # 运行单元测试（core / host / sdk / ui）
 npm run typecheck                           # TypeScript 严格类型检查
-npm run build                               # 编译 src/ -> dist/ 并拷贝 ui/ -> dist/ui/，打印三视图首包体积
+npm run build                               # 编译 src/ -> dist/、拷贝 ui/ -> dist/ui/，从源码生成清单的 tools 与 commands，打印三视图首包体积
 npm run fixtures -- <某个 git 仓库的路径>     # 导出本地预览夹具到 dev/fixtures/（不进 git）
 node scripts/take-shots.ts                  # 无头截取三视图深浅双主题全尺寸/状态截图并跑滚动帧率压测
 ```
