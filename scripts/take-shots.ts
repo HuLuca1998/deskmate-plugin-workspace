@@ -322,9 +322,12 @@ await withPage(async (page) => {
 
   const callsBefore = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().refs);
   await checkFeedback({ updateResult: "updated" }, "update", "已更新到", "state-git-feedback-updated.png");
-  // 等待失效通知合流刷新完成，验证分支树确实靠宿主 watch 自动刷新了一次
-  await page.waitForTimeout(260);
-  const callsAfter = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().refs);
+  // 等下一次「变没变」的检查（看得见时每 1.5 秒一次）和合流刷新，验证分支树确实自动刷新了一次
+  let callsAfter = callsBefore;
+  for (let i = 0; i < 25 && callsAfter <= callsBefore; i++) {
+    await page.waitForTimeout(200);
+    callsAfter = await page.evaluate(() => (window as any).__DESKMATE_DEV_CALLS__().refs);
+  }
   if (callsAfter <= callsBefore) throw new Error(`Expected auto-refresh via watch invalidation after update (${callsBefore} -> ${callsAfter})`);
 
   await checkFeedback({ updateResult: "upToDate" }, "update", "已经是最新的");
