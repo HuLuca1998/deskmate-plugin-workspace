@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ApiError, ERRORS } from "./errors.js";
 import { parseLog, parseNumstat } from "./git-parse.js";
 import { runGit } from "./git-run.js";
@@ -34,12 +35,21 @@ export function riskyConfig(entries, touchesFiles) {
     }
     return undefined;
 }
+/** 推送地址可能带令牌：计划落盘时只存它的摘要（插件接口 3.0，计划在 cacheDir 里），确认时拿现读的比 */
+export function pushUrlDigest(url) {
+    return url.startsWith("sha256:") ? url : `sha256:${createHash("sha256").update(url).digest("hex")}`;
+}
 export class GitWriter {
     options;
     /** 同一个仓库的写操作排队：一次只跑一个 */
-    queues = new Map();
-    constructor(options = {}) {
+    queues;
+    constructor(options = {}, queues = new Map()) {
         this.options = options;
+        this.queues = queues;
+    }
+    /** 同一个排队表，但这个信号一响（命令超时），它起的 git 进程全部杀掉 */
+    withSignal(signal) {
+        return new GitWriter({ ...this.options, signal }, this.queues);
     }
     /** 更新：取远端的新提交，本地只做快进 */
     update(r, branch) {
@@ -158,7 +168,7 @@ export class GitWriter {
             if ((await this.oid(r, `refs/heads/${plan.branch}`)) !== plan.localOid)
                 return { status: "stale" };
             const pushUrl = await this.pushUrl(r, up.remote);
-            if (pushUrl !== plan.pushUrl ||
+            if (pushUrlDigest(pushUrl) !== pushUrlDigest(plan.pushUrl) ||
                 await this.remoteHead(r, pushUrl, plan.remoteBranch) !== plan.remoteOid)
                 return { status: "stale" };
             const target = `refs/heads/${plan.remoteBranch}`;

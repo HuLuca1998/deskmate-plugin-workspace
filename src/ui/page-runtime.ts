@@ -5,15 +5,15 @@
  * - 同会话内 git status 去重共享（交错领跑，避免三视图同时各拉一遍）；
  * - 统一状态卡与弹层退场动效。
  */
-import type { ViewReport } from "../core/agent-tools.ts";
+import { type ViewReport, viewKey } from "../core/agent-tools.ts";
 import { shouldStartWatch } from "../core/git-view.ts";
 import { OpenQueue } from "../core/open-follow.ts";
 import {
-  GIT_STATUS_TOPIC, parseSessionGitStatus, readLruEntry, VIEW_REPORT_TOPIC, writeLruEntry,
+  GIT_STATUS_TOPIC, parseSessionGitStatus, readLruEntry, writeLruEntry,
   type SessionViewId,
 } from "../core/session-state.ts";
 import type {
-  OpenEvent, OpenTarget, PluginContext, ViewContext, WorkspaceInvalidation, WorkspaceStatus,
+  OpenEvent, OpenTarget, PluginContext, ViewContext, WatchInterest, WorkspaceInvalidation, WorkspaceStatus,
 } from "../sdk/deskmate.ts";
 import { createWorkspace } from "../sdk/workspace.ts";
 import { el, icon, type IconName } from "./icons.ts";
@@ -89,6 +89,8 @@ interface SessionViewHostOptions {
   onDefaultAfterLoad?: (projectId: string, keepSelection: boolean) => Promise<void>;
   onExecuteOpen?: (event: OpenEvent) => Promise<void>;
   onInvalidation: (projectId: string, notice: WorkspaceInvalidation) => void;
+  /** 看着时要盯的目录和文件（workspace.changes 每次查之前取） */
+  watchInterest?: () => WatchInterest;
   onGitStatus?: (status: WorkspaceStatus) => void;
   readView: () => Omit<ViewReport, "session" | "view" | "project" | "active"> | null;
 }
@@ -249,7 +251,7 @@ export class SessionViewHost {
         return;
       }
       this.opts.onInvalidation(projectId, n);
-    });
+    }, this.opts.watchInterest ? { interest: this.opts.watchInterest } : undefined);
   }
 
   stopWatch(): void {
@@ -271,10 +273,15 @@ export class SessionViewHost {
       active: true,
       ...detail,
     };
+    this.report(report);
+  }
+
+  /** 按对话报给宿主（插件接口 3.0 的 ctx.session）：agent 调 current_view 时按对话读；不在看了报 null */
+  private report(report: ViewReport): void {
     const raw = JSON.stringify(report);
     if (raw === this.lastPayload) return;
     this.lastPayload = raw;
-    void this.ctx.broadcast(VIEW_REPORT_TOPIC, report).catch(() => {});
+    void this.ctx.session.set(viewKey(this.viewId), report.active ? report : null, { session: report.session }).catch(() => {});
   }
 
   scheduleView(delayMs = 150): void {
@@ -291,10 +298,7 @@ export class SessionViewHost {
       project: this.viewCtx.project,
       active: false,
     };
-    const raw = JSON.stringify(report);
-    if (raw === this.lastPayload) return;
-    this.lastPayload = raw;
-    void this.ctx.broadcast(VIEW_REPORT_TOPIC, report).catch(() => {});
+    this.report(report);
   }
 
   async reload(keepSelection: boolean): Promise<void> {

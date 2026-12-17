@@ -1,4 +1,4 @@
-/** Deskmate 2.0 上下文与工作区插件的数据类型。 */
+/** Deskmate 插件接口 3.0 的页面 / 命令上下文与工作区插件的数据类型。 */
 
 export type Values = Record<string, boolean | number | string>;
 
@@ -237,6 +237,7 @@ export interface OpenEvent {
   source: "user" | "agent" | "follow";
 }
 
+/** 工具调用的来处：从哪个对话、哪个项目调的（宿主的 ctx.origin 里挑出这两样） */
 export interface ToolCallInfo {
   origin?: { session: string; project: string };
 }
@@ -248,12 +249,16 @@ export interface ViewContext {
   project: string;
 }
 
-export interface PluginToolSpec {
+/** 给 agent 的工具：除了 run，其余原样写进清单的 tools（构建时生成） */
+export interface ToolSpec {
   name: string;
   title?: string;
   description: string;
   inputSchema?: Record<string, unknown>;
   effect?: "read" | "local" | "outward";
+}
+
+export interface PluginToolSpec extends ToolSpec {
   run(args: Record<string, unknown>, call: ToolCallInfo): unknown;
 }
 
@@ -311,29 +316,54 @@ export interface PluginContext extends SharedContext {
   chat?: {
     addRef(path: string, opts?: { session?: string }): Promise<{ session: string; path: string; dir?: true }>;
   };
+  /**
+   * 按对话报「我现在看着什么」（插件接口 3.0）：宿主按对话存着，agent 调工具时命令按调用方的对话读。
+   * session 不写用视图所在的对话；值 null 是删。只在宿主内存里，app 重启要页面再报
+   */
+  session: {
+    set(key: string, value: unknown, opts?: { session?: string }): Promise<void>;
+    get<T = unknown>(key: string, opts?: { session?: string }): Promise<T>;
+  };
 }
 
-export interface BackendContext extends SharedContext {
+interface CommandStore {
+  get(): Promise<Record<string, unknown>>;
+  save(value: Record<string, unknown>): Promise<void>;
+  read(key: string): Promise<unknown>;
+  write(key: string, value: unknown): Promise<void>;
+}
+
+/**
+ * 一条命令拿到的 ctx（插件接口 3.0，宿主 server/src/plugins/runner.ts 的 buildContext）。
+ * 宿主有调用时才起插件进程，跑完留 30 秒就退：这里的东西每次调用现给，内存里的只能当缓存。
+ */
+export interface CommandContext {
+  id: string;
   dir: string;
   dataDir: string;
   cacheDir: string;
-  mode: "normal" | "test";
+  mode: string;
+  apiVersion: string;
+  /** tool：agent 调工具；call：页面调；其余是开场带入、回执、触发器 */
+  kind: "call" | "tool" | "context" | "receipt" | "trigger";
+  /** 工具调用的来处：对话、项目、哪家 agent、勾了的资源；页面调的是 null */
+  origin: { session?: string; project?: string; agent?: string; resources?: string[] } | null;
+  /** 超时、宿主不等了：长命令看它停 */
+  signal: AbortSignal;
   log(...args: unknown[]): void;
-  handle(method: string, fn: (params: unknown) => unknown): Unsubscribe;
+  settings: { get(): Values; set(key: string, value: boolean | number | string): Promise<Values> };
+  data: CommandStore;
+  cache: CommandStore & { clear(): Promise<void> };
+  /** 推给这个插件开着的页面（页面 ctx.onMessage 收） */
+  emit(topic: string, data?: unknown): Promise<void>;
   projects: { list(): Promise<(WorkspaceProject & { path: string })[]> };
+  /** 页面按对话报的状态；session 不写就是调用方（origin）的对话，没有对话回 null */
+  session: { get(key: string, session?: string): Promise<unknown> };
   open(target: OpenTarget, opts?: { session?: string; source?: string }): Promise<OpenTarget>;
-  tools: { register(tools: PluginToolSpec[]): Promise<void> };
-  http: {
-    fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{
-      status: number; headers: Record<string, string>; body: string; url: string;
-    }>;
-  };
-  widgets: { update(widget: string, view: Record<string, unknown> | null): Promise<void> };
-  receipts: { handle(fn: (req: unknown) => unknown): Unsubscribe };
-  context: { provide(fn: (req: unknown) => unknown): Unsubscribe };
-  onPresence(fn: (presence: { open: number; visible: number }) => void): Unsubscribe;
-  onDispose(fn: () => void | Promise<void>): Unsubscribe;
 }
+
+/** main 导出的一条命令 */
+export type Command = (params: unknown, ctx: CommandContext) => unknown;
 
 export interface ApiLikeError {
   code?: number;

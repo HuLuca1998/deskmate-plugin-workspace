@@ -1,6 +1,14 @@
+/**
+ * 三个会话视图（文件树 / 预览 / Git）共用的运行时基座：
+ * - 固定绑定 ctx.view 带来的 session + project（不再包含项目选择器）；
+ * - 可见性省电（不可见不拉数据不挂 watch）、onOpen 合批；
+ * - 同会话内 git status 去重共享（交错领跑，避免三视图同时各拉一遍）；
+ * - 统一状态卡与弹层退场动效。
+ */
+import { viewKey } from "../core/agent-tools.js";
 import { shouldStartWatch } from "../core/git-view.js";
 import { OpenQueue } from "../core/open-follow.js";
-import { GIT_STATUS_TOPIC, parseSessionGitStatus, readLruEntry, VIEW_REPORT_TOPIC, writeLruEntry, } from "../core/session-state.js";
+import { GIT_STATUS_TOPIC, parseSessionGitStatus, readLruEntry, writeLruEntry, } from "../core/session-state.js";
 import { createWorkspace } from "../sdk/workspace.js";
 import { el, icon } from "./icons.js";
 /** 退场动效清理：给弹层加 .is-closing（进场 × 0.6、ease-in），动画结束后移除节点。 */
@@ -236,7 +244,7 @@ export class SessionViewHost {
                 return;
             }
             this.opts.onInvalidation(projectId, n);
-        });
+        }, this.opts.watchInterest ? { interest: this.opts.watchInterest } : undefined);
     }
     stopWatch() {
         if (this.initResyncTimer !== null) {
@@ -268,11 +276,15 @@ export class SessionViewHost {
             active: true,
             ...detail,
         };
+        this.report(report);
+    }
+    /** 按对话报给宿主（插件接口 3.0 的 ctx.session）：agent 调 current_view 时按对话读；不在看了报 null */
+    report(report) {
         const raw = JSON.stringify(report);
         if (raw === this.lastPayload)
             return;
         this.lastPayload = raw;
-        void this.ctx.broadcast(VIEW_REPORT_TOPIC, report).catch(() => { });
+        void this.ctx.session.set(viewKey(this.viewId), report.active ? report : null, { session: report.session }).catch(() => { });
     }
     scheduleView(delayMs = 150) {
         if (this.broadcastTimer !== null)
@@ -292,11 +304,7 @@ export class SessionViewHost {
             project: this.viewCtx.project,
             active: false,
         };
-        const raw = JSON.stringify(report);
-        if (raw === this.lastPayload)
-            return;
-        this.lastPayload = raw;
-        void this.ctx.broadcast(VIEW_REPORT_TOPIC, report).catch(() => { });
+        this.report(report);
     }
     async reload(keepSelection) {
         if (!this.viewCtx)

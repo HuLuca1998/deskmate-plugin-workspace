@@ -181,6 +181,21 @@ export class FileTreeStore {
     }
     hasListing(dir) { return this.listings.has(normalizeRelPath(dir)); }
     collapseAll() { this.expanded.clear(); }
+    /**
+     * 让 workspace.changes 盯的目录：有列表的都要（收起的下次展开直接用缓存），根和展开着的排前面。
+     * 盯不过来的收起目录丢掉缓存，展开时重拉，免得给出旧的
+     */
+    watchedDirs(limit) {
+        const keys = [...this.listings.keys()];
+        const active = keys.filter((d) => this.isDirActive(d));
+        const rest = keys.filter((d) => !this.isDirActive(d));
+        const room = Math.max(0, limit - active.length);
+        for (const d of rest.slice(room)) {
+            this.listings.delete(d);
+            this.ruleIgnored.delete(d);
+        }
+        return [...active.slice(0, limit), ...rest.slice(0, room)];
+    }
     isDirActive(dir) { const k = normalizeRelPath(dir); return k === "" || this.expanded.has(k); }
     setLoading(dir, active) {
         const k = normalizeRelPath(dir);

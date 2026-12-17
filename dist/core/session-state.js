@@ -9,7 +9,6 @@ export const ACTIVE_FILE_TOPIC = "active-file";
 export const ACTIVE_FILE_QUERY_TOPIC = "active-file-query";
 export const REVEAL_DIR_TOPIC = "reveal-dir";
 export const GIT_STATUS_TOPIC = "git-status";
-export const VIEW_REPORT_TOPIC = "view";
 /** 通用 LRU 桶读取（键 = 对话 ID 或项目 ID）。 */
 export function readLruEntry(raw, key, parse) {
     if (!raw || typeof raw !== "object" || !key)

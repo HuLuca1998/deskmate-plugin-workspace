@@ -192,6 +192,8 @@ const host = new SessionViewHost({
     if (ev.target.kind === "folder") await revealPath(ev.target.path, true, true);
   },
   onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
+  // 有列表的目录都盯着：里面增删改名了就重拉（文件状态的字母靠 git status，另算）
+  watchInterest: () => ({ dirs: treeStore.watchedDirs(900) }),
   onGitStatus: (raw) => {
     gitStatus = classifyGitStatus(raw);
     rebuildRows(true);

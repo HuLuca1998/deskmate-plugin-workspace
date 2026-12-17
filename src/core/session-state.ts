@@ -17,7 +17,6 @@ export const ACTIVE_FILE_TOPIC = "active-file";
 export const ACTIVE_FILE_QUERY_TOPIC = "active-file-query";
 export const REVEAL_DIR_TOPIC = "reveal-dir";
 export const GIT_STATUS_TOPIC = "git-status";
-export const VIEW_REPORT_TOPIC = "view";
 
 export type SessionViewId = "tree" | "preview" | "git";
 

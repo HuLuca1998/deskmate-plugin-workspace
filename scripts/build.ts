@@ -1,5 +1,6 @@
 /**
  * 构建插件：把 src/ 编译到 dist/（排除 *.test.ts），再把 ui/ 下的 HTML/CSS 拷到 dist/ui/。
+ * 清单里的 tools（给 agent 的工具）和 commands（长命令的超时）从源码生成，不手抄（插件接口 3.0）。
  * 优先使用本地 tsc（若已安装）；未安装时使用 Node 内置 stripTypeScriptTypes 剥离类型并重写相对 .ts 引用。
  * 打包完成后打印三个会话视图（tree / preview / git）的首包体积（原始 + gzip）。
  */
@@ -9,6 +10,8 @@ import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { TOOL_SPECS } from "../src/core/agent-tools.ts";
+import { COMMAND_TIMEOUTS } from "../src/host/backend.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const srcDir = path.join(root, "src");
@@ -47,6 +50,25 @@ function compileWithNode(): void {
   }
 }
 
+/** 清单的 tools、commands 换成源码里的；别的字段和顺序不动 */
+function syncManifest(): void {
+  const file = path.join(root, "deskmate-plugin.json");
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  const generated: Record<string, unknown> = {
+    tools: TOOL_SPECS,
+    commands: Object.fromEntries(Object.entries(COMMAND_TIMEOUTS).map(([name, timeout]) => [name, { timeout }])),
+  };
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(manifest)) {
+    if (key in generated) continue;
+    out[key] = value;
+    if (key === "permissions") Object.assign(out, generated);
+  }
+  for (const [key, value] of Object.entries(generated)) if (!(key in out)) out[key] = value;
+  fs.writeFileSync(file, `${JSON.stringify(out, null, 2)}\n`, "utf8");
+}
+
+syncManifest();
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(distDir, "ui"), { recursive: true });
 

@@ -1,9 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenTarget } from "../sdk/deskmate.ts";
-import { agentTools, readViewReport, SessionViewRegistry } from "./agent-tools.ts";
+import { agentTools, pickView, readViewReport, readViewState, VIEW_IDS, type ViewState } from "./agent-tools.ts";
+import type { SessionViewId } from "./session-state.ts";
 
-function setup(registry = new SessionViewRegistry(), fail?: unknown) {
+/** 宿主按对话存的页面状态（ctx.session）：对话 → 视图 → 页面报的原样 */
+class Sessions {
+  private readonly bySession = new Map<string, Map<SessionViewId, unknown>>();
+  set(raw: Record<string, unknown>): void {
+    const session = String(raw.session);
+    const views = this.bySession.get(session) ?? new Map<SessionViewId, unknown>();
+    this.bySession.set(session, views);
+    views.set(raw.view as SessionViewId, raw.active === false ? null : raw);
+  }
+  async view(session: string): Promise<ViewState | undefined> {
+    const views: Partial<Record<SessionViewId, ViewState>> = {};
+    for (const id of VIEW_IDS) {
+      const v = readViewState(this.bySession.get(session)?.get(id) ?? null, session, id);
+      if (v) views[id] = v;
+    }
+    return pickView(views);
+  }
+}
+
+function setup(registry = new Sessions(), fail?: unknown) {
   const opened: { target: OpenTarget; session: string | undefined }[] = [];
   const tools = agentTools({
     open: async (target, session) => {
@@ -12,7 +32,7 @@ function setup(registry = new SessionViewRegistry(), fail?: unknown) {
       return "path" in target ? { ...target, path: target.path.replace("/root/", "") } : target;
     },
     exists: async (_project, path) => (path.includes("gone") ? false : path.includes("unknown") ? undefined : true),
-    view: (session) => registry.get(session),
+    view: (session) => registry.view(session),
   });
   const run = (name: string, args: Record<string, unknown>, origin: { session: string; project: string } | null = { session: "s1", project: "p" }) =>
     tools.find((t) => t.name === name)?.run(args, origin ? { origin } : {});
@@ -66,30 +86,31 @@ test("show_changes、show_commit：变成 gitDiff、commit 目标；提交号不
   ]);
 });
 
-test("current_view 按对话 session 隔离，绝不串对话，并按选区与视图优先级返回", () => {
-  const reg = new SessionViewRegistry();
+test("current_view 按对话 session 隔离，绝不串对话，并按选区与视图优先级返回", async () => {
+  const reg = new Sessions();
   const s = setup(reg);
-  assert.match(String(s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
+  assert.match(String(await s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
 
   // 对话 s1 打开了预览，对话 s2 打开了 Git
-  reg.update(readViewReport({ session: "s1", view: "tree", project: "p", active: true, path: "src" }));
-  reg.update(readViewReport({ session: "s1", view: "preview", project: "p", active: true, path: "a.md", lines: [3, 40], selection: "x".repeat(5000) }));
-  reg.update(readViewReport({ session: "s2", view: "git", project: "p2", active: true, commitOid: "abc1234" }));
+  reg.set({ session: "s1", view: "tree", project: "p", active: true, path: "src" });
+  reg.set({ session: "s1", view: "preview", project: "p", active: true, path: "a.md", lines: [3, 40], selection: "x".repeat(5000) });
+  reg.set({ session: "s2", view: "git", project: "p2", active: true, commitOid: "abc1234" });
 
-  const v1 = s.run("current_view", {}, { session: "s1", project: "p" });
+  const v1 = await s.run("current_view", {}, { session: "s1", project: "p" });
   assert.deepEqual(v1, {
     session: "s1", view: "preview", project: "p", path: "a.md", lines: [3, 40], selection: "x".repeat(4000),
   });
-  const v2 = s.run("current_view", {}, { session: "s2", project: "p2" });
-  assert.deepEqual(v2, { session: "s2", view: "git", project: "p2", commitOid: "abc1234" });
+  const v2 = await s.run("current_view", {}, { session: "s2", project: "p" });
+  assert.deepEqual(v2, { session: "s2", view: "git", project: "p2", commitOid: "abc1234", note: "This is a different project from this conversation's." });
 
   // 关闭 s1 的预览视图后自动回落到 tree，再关闭 tree 后恢复为空
-  reg.update(readViewReport({ session: "s1", view: "preview", active: false }));
-  assert.deepEqual(s.run("current_view", {}, { session: "s1", project: "p" }), {
+  reg.set({ session: "s1", view: "preview", active: false });
+  assert.deepEqual(await s.run("current_view", {}, { session: "s1", project: "p" }), {
     session: "s1", view: "tree", project: "p", path: "src",
   });
-  reg.update(readViewReport({ session: "s1", view: "tree", active: false }));
-  assert.match(String(s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
+  reg.set({ session: "s1", view: "tree", active: false });
+  assert.match(String(await s.run("current_view", {}, { session: "s1", project: "p" })), /no workspace view open/);
+  assert.match(String(await s.run("current_view", {}, null)), /Not called from a Deskmate conversation/);
 
   // 非法上报一律丢弃
   for (const bad of [null, {}, { session: "s1", view: "unknown", project: "p" }, { session: "s1", view: "preview" }]) {
@@ -98,14 +119,10 @@ test("current_view 按对话 session 隔离，绝不串对话，并按选区与�
   assert.equal(readViewReport({ session: "s1", view: "preview", project: "p", lines: [0, 2] })?.lines, undefined);
 });
 
-test("SessionViewRegistry 超过 50 个对话时自动淘汰最旧记录", () => {
-  const reg = new SessionViewRegistry();
-  for (let i = 1; i <= 55; i++) {
-    reg.update({ session: `s${i}`, view: "preview", project: "p", active: true, path: `f${i}.ts` }, i * 100);
-  }
-  assert.equal(reg.size(), 50);
-  assert.equal(reg.get("s1"), undefined);
-  assert.equal(reg.get("s5"), undefined);
-  assert.equal(reg.get("s6")?.path, "f6.ts");
-  assert.equal(reg.get("s55")?.path, "f55.ts");
+test("宿主存着的视图状态：只认对得上视图、还在看的；对话按读的那个算", () => {
+  const raw = { session: "other", view: "preview", project: "p", active: true, path: "a.md" };
+  assert.deepEqual(readViewState(raw, "s1", "preview"), { session: "s1", view: "preview", project: "p", path: "a.md" });
+  assert.equal(readViewState(raw, "s1", "git"), undefined);
+  assert.equal(readViewState({ ...raw, active: false }, "s1", "preview"), undefined);
+  assert.equal(readViewState("junk", "s1", "preview"), undefined);
 });

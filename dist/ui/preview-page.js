@@ -213,6 +213,8 @@ const host = new SessionViewHost({
         }
     },
     onInvalidation: (projectId, notice) => void handleInvalidation(projectId, notice),
+    // 盯开着的文件：改了就重读（历史提交里的文件不会变）
+    watchInterest: () => ({ files: currentFilePath && activeTab !== "commit-file" ? [currentFilePath] : [] }),
     onGitStatus: (raw) => {
         gitStatus = classifyGitStatus(raw);
         syncToolbar();

@@ -2,14 +2,95 @@
   "id": "workspace",
   "name": "工作区",
   "description": "会话工作台插件：提供文件树、代码与 Markdown 预览、Git 分支树与提交历史三个可停靠视图；对话与视图之间经统一打开与会话内消息联动。",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "engines": {
-    "deskmate": "^2.1"
+    "deskmate": "^3.0"
   },
   "main": "dist/main.js",
   "ui": "dist/ui",
   "permissions": {
     "tools": true
+  },
+  "tools": [
+    {
+      "name": "open_file",
+      "title": "在预览视图打开文件",
+      "description": "Show a file to the owner in this conversation's Preview view (rendered preview, optionally scrolled to a line). Call it when the owner asks to see, open, preview or look at a file or document, or right after you create or finish a document they will want to read. Do NOT call it to read a file yourself: use your own file tools for that.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path inside the conversation's project (relative, or absolute under the project root)."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Line to scroll to (optional)."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "show_changes",
+      "title": "在预览视图看改动",
+      "description": "Show the owner the uncommitted Git changes of one file (working tree vs HEAD) in this conversation's Preview view. Call it when the owner asks what changed in a file, or to review an edit you just made.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path inside the conversation's project (relative, or absolute under the project root)."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "show_commit",
+      "title": "在 Git 视图看提交",
+      "description": "Show the owner one Git commit (its message and metadata) in this conversation's Git view.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "oid": {
+            "type": "string",
+            "description": "Commit hash, 7 to 64 hex characters."
+          }
+        },
+        "required": [
+          "oid"
+        ]
+      }
+    },
+    {
+      "name": "current_view",
+      "title": "主人正在看什么",
+      "description": "What the owner is looking at in THIS conversation's workbench right now: view, project, file, visible line range and selected text. Call it when the owner says \"this file\", \"this part\", \"what I'm looking at\" or \"the selection\" without naming a path.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ],
+  "commands": {
+    "git.update": {
+      "timeout": 300
+    },
+    "git.pushPreview": {
+      "timeout": 300
+    },
+    "git.push": {
+      "timeout": 600
+    }
   },
   "contributes": {
     "views": [

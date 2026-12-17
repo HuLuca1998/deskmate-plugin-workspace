@@ -13,7 +13,6 @@ test("推送预览等待确认，取消时释放计划，强推确认携带原�
       } as T;
       return (method === "git.pushCancel" ? null : { status: "forced" }) as T;
     },
-    onMessage: () => () => {},
   });
   const store = new GitDataStore(git, () => "p");
   store.repoInfo = { subdir: false, linked: false };

@@ -1,4 +1,4 @@
-/** Deskmate 2.0 上下文与工作区插件的数据类型。 */
+/** Deskmate 插件接口 3.0 的页面 / 命令上下文与工作区插件的数据类型。 */
 var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
     if (typeof path === "string" && /^\.\.?\//.test(path)) {
         return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {

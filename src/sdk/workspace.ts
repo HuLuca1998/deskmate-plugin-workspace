@@ -1,15 +1,15 @@
-import type { ApiLikeError, PluginContext, WorkspaceApi, WorkspaceGitApi, WorkspaceInvalidation } from "./deskmate.ts";
+import type { ApiLikeError, PluginContext, WorkspaceApi, WorkspaceChangeResult, WorkspaceGitApi, WorkspaceInvalidation } from "./deskmate.ts";
 
-const WORKSPACE_CHANGED = "workspace.changed";
-type Transport = Pick<PluginContext, "call" | "onMessage">;
+/** 看得见时多久查一次项目变没变 */
+export const WATCH_INTERVAL_MS = 1500;
+/** 查出错（项目删了、宿主忙）时退到多久一次 */
+const WATCH_RETRY_MS = 5000;
+type Transport = Pick<PluginContext, "call">;
 
 export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git: WorkspaceGitApi } {
   async function call<T>(method: string, params: object = {}): Promise<T> {
-    type Response = T | { workspaceError: ApiLikeError } | { gitPending: string };
-    let result = await ctx.call<Response>(method, params);
-    while (result && typeof result === "object" && "gitPending" in result) {
-      result = await ctx.call<Response>("git.poll", { id: result.gitPending });
-    }
+    // 插件接口 3.0：长的 git 命令（推送、更新）在清单里放宽了超时，call 一直等到它做完
+    const result = await ctx.call<T | { workspaceError: ApiLikeError }>(method, params);
     if (result && typeof result === "object" && "workspaceError" in result) {
       const { code, message, params: details } = result.workspaceError;
       throw Object.assign(new Error(message), { code, params: details });
@@ -30,27 +30,41 @@ export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git:
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         return URL.createObjectURL(new Blob([bytes], { type: mime }));
       },
-      watch(project, fn) {
-        // sandbox 来源可能不是 secure context，不能依赖 crypto.randomUUID。
-        const subscription = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
-        const params = { project, subscription };
+      watch(project, fn, opts) {
+        // 插件没有常驻进程，也就没有常驻的文件监听：看得见时定时问一次「变没变」（便宜，见 host/changes.ts）。
+        // 停（看不见、换项目、关页面）由调用方退订；上次看到的样子（token）在这里带着
+        const every = opts?.intervalMs ?? WATCH_INTERVAL_MS;
         let active = true;
-        const off = ctx.onMessage(WORKSPACE_CHANGED, (data) => {
-          const notice = data as WorkspaceInvalidation | null;
-          if (active && notice?.project === project) fn(notice);
+        let token: unknown = null;
+        let first = true;
+        let seq = 0;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const resync = (epoch: number): WorkspaceInvalidation => ({
+          project, epoch, seq: epoch === 0 ? 0 : ++seq, invalidatedDirs: [], invalidatedFiles: [],
+          dirsOnly: false, git: { worktree: false, shared: false }, resyncRequired: true,
         });
-        const registered = call("workspace.watch", params);
-        void registered.then(() => {
-          if (active) fn({
-            project, epoch: 0, seq: 0, invalidatedDirs: [], invalidatedFiles: [],
-            dirsOnly: false, git: { worktree: false, shared: false }, resyncRequired: true,
-          });
-        }).catch(() => {});
+        const tick = async () => {
+          let delay = every;
+          try {
+            const interest = opts?.interest?.() ?? {};
+            const result = await call<WorkspaceChangeResult & { resync?: boolean }>("workspace.changes", {
+              project, token, ...(interest.dirs?.length ? { dirs: interest.dirs.slice(0, 900) } : {}), ...(interest.files?.length ? { files: interest.files.slice(0, 100) } : {}),
+            });
+            if (!active) return;
+            token = result.token;
+            // 第一次：补上没在看的这段时间（和原来登记监听后的那一次一样）
+            if (first) { first = false; fn(resync(0)); }
+            else if (result.resync) fn(resync(1));
+            else if (result.changed) fn({ project, epoch: 1, seq: ++seq, dirsOnly: false, resyncRequired: false, ...result.changed });
+          } catch {
+            delay = WATCH_RETRY_MS;
+          }
+          if (active) timer = setTimeout(() => void tick(), delay);
+        };
+        void tick();
         return () => {
-          if (!active) return;
           active = false;
-          off();
-          void registered.then(() => call("workspace.unwatch", params)).catch(() => {});
+          clearTimeout(timer);
         };
       },
     },
