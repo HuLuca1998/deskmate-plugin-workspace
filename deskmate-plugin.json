@@ -2,7 +2,7 @@
   "id": "workspace",
   "name": "工作区",
   "description": "会话工作台插件：提供文件树、代码与 Markdown 预览、Git 分支树与提交历史三个可停靠视图；对话与视图之间经统一打开与会话内消息联动。",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "engines": {
     "deskmate": "^3.0"
   },
