@@ -283,3 +283,27 @@ test("推送目标 URL 换成相同提交的另一远端也会作废", async (t)
   assert.equal(s.head(s.remote, "main"), plan.remoteOid);
   assert.equal(s.head(alternate, "main"), plan.remoteOid);
 });
+
+test("推送：仓库配了 push.followTags 也只推预览里的那个提交，不多带标签", async (t) => {
+  const s = await setup(t);
+  s.mine.write("b.txt", "b\n");
+  s.mine.commit("second");
+  s.mine.git("tag", "-a", "v1", "-m", "v1");
+  s.mine.git("config", "push.followTags", "true");
+  const plan = await s.writer.pushPlan(s.repo, "main");
+  assert.deepEqual(await s.writer.push(s.repo, plan, false), {
+    status: "pushed",
+  });
+  assert.equal(s.head(s.remote, "main"), plan.localOid);
+  assert.equal(s.remote.git("tag", "--list").toString().trim(), "");
+});
+
+test("推送：配置里的上游分支名带冒号、星号的不认，当成没设上游按本地分支名推", async (t) => {
+  const s = await setup(t);
+  s.mine.write("b.txt", "b\n");
+  s.mine.commit("second");
+  s.mine.git("config", "branch.main.merge", "refs/heads/x:refs/heads/evil");
+  const plan = await s.writer.pushPlan(s.repo, "main");
+  assert.equal(plan.remoteBranch, "main");
+  assert.equal(plan.tracked, false);
+});

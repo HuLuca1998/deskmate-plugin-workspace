@@ -76,8 +76,10 @@ export class GitReader {
   }
   private async query(r: RepoInfo, args: string[], whole = false) {
     if (whole && r.subdir) throw new ApiError(ERRORS.gitNotRepo);
-    return (await runGit("query", args, { ...this.options, cwd: r.root }))
-      .stdout;
+    const out = await runGit("query", args, { ...this.options, cwd: r.root });
+    // 输出被截断时最后一条记录是半截的，拿去解析会得到错的引用、提交：宁可说太大
+    if (out.truncated) throw new ApiError(ERRORS.tooLarge);
+    return out.stdout;
   }
   /** 同时来的几次查询（status + 两次 numstat）共用一次读配置；不留结果，下一轮照样现读 */
   private filterReads = new Map<string, Promise<[string, string][]>>();
@@ -180,24 +182,27 @@ export class GitReader {
   }
   /** 目录内工作区状态；路径一律相对项目根（status 自己印的是相对仓库根的，这里去掉前缀）。 */
   async status(r: RepoInfo): Promise<ReturnType<typeof parseStatus>> {
-    const status = parseStatus(
-      (
-        await runGit(
-          "query",
-          [
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
-            // 子模块只比指针、不进去查：进去就是在子模块目录里再跑一遍 git，它自己配置里的过滤器不在置空表里
-            "--ignore-submodules=dirty",
-            ...(r.subdir ? ["--", "."] : []),
-          ],
-          { ...this.options, cwd: r.root, config: await this.filterConfig(r) },
-        )
-      ).stdout,
-    );
+    const config = await this.filterConfig(r);
+    const run = (untracked: "all" | "normal") =>
+      runGit(
+        "query",
+        [
+          "status",
+          "--porcelain=v2",
+          "--branch",
+          "-z",
+          `--untracked-files=${untracked}`,
+          // 子模块只比指针、不进去查：进去就是在子模块目录里再跑一遍 git，它自己配置里的过滤器不在置空表里
+          "--ignore-submodules=dirty",
+          ...(r.subdir ? ["--", "."] : []),
+        ],
+        { ...this.options, cwd: r.root, config },
+      );
+    // 没跟踪的文件多到输出被截断（没忽略的 node_modules、产物目录）：退到只列目录再来一次，还不行才说太大
+    let out = await run("all");
+    if (out.truncated) out = await run("normal");
+    if (out.truncated) throw new ApiError(ERRORS.tooLarge);
+    const status = parseStatus(out.stdout);
     const prefix = prefixOf(r);
     if (!prefix) return status;
     const files = status.files.flatMap((file) => {

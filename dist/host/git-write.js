@@ -76,7 +76,14 @@ export class GitWriter {
                 return { status: "diverged" };
             if (current) {
                 // 当前分支：连工作区一起快进。有没提交的改动挡着时 git 自己会拒，原样报出去
-                await this.run(r, ["merge", "--ff-only", "--end-of-options", to]);
+                // 仓库配了 merge.verifySignatures 也不验：验签会去执行 gpg.program
+                await this.run(r, [
+                    "merge",
+                    "--ff-only",
+                    "--no-verify-signatures",
+                    "--end-of-options",
+                    to,
+                ]);
             }
             else {
                 // 别的工作树签出着它：只挪引用会让那边的工作区对不上，不动
@@ -177,6 +184,9 @@ export class GitWriter {
                     "push",
                     "--no-verify",
                     "--no-recurse-submodules",
+                    // 仓库配了 push.gpgSign / push.followTags 也不照做：签名会去执行 gpg.program，followTags 会多推预览里没列的标签
+                    "--no-signed",
+                    "--no-follow-tags",
                     // 不用裸的 --force：远端在确认之后又动过就让它拒掉（adr-020 §2.4）
                     ...(force
                         ? [`--force-with-lease=${target}:${plan.remoteOid ?? ""}`]
@@ -201,8 +211,14 @@ export class GitWriter {
             }
             if (!up.tracked) {
                 const key = `branch.${plan.branch}`;
-                await this.run(r, ["config", `${key}.remote`, plan.remote]);
-                await this.run(r, ["config", `${key}.merge`, target]);
+                // 已经推上去了：记上游这一步失败（配置文件锁着、只读）不能回头说成推送失败，下次照没设上游处理
+                try {
+                    await this.run(r, ["config", `${key}.remote`, plan.remote]);
+                    await this.run(r, ["config", `${key}.merge`, target]);
+                }
+                catch {
+                    /* 见上 */
+                }
             }
             return { status: force ? "forced" : "pushed" };
         });
@@ -233,7 +249,11 @@ export class GitWriter {
         const get = async (key) => (await this.oid(r, undefined, ["config", "--get", key])) ?? "";
         const remote = await get(`branch.${branch}.remote`);
         const merge = await get(`branch.${branch}.merge`);
-        const tracked = BRANCH.test(remote) && remote !== "." && merge.startsWith("refs/heads/");
+        // 上游分支名来自仓库配置，要拼进 refspec：带冒号、星号的会改掉 refspec 的意思，不合规矩就当没设上游
+        const tracked = BRANCH.test(remote) &&
+            remote !== "." &&
+            merge.startsWith("refs/heads/") &&
+            BRANCH.test(merge.slice("refs/heads/".length));
         const name = tracked ? remote : "origin";
         if (!(await get(`remote.${name}.url`)))
             throw new ApiError(ERRORS.gitFailed, { detail: `no remote "${name}"` });
