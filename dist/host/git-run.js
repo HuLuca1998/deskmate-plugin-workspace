@@ -104,12 +104,25 @@ export async function runGit(kind, args, o) {
             else
                 finish(new ApiError(ERRORS.gitFailed, {
                     exitCode: code ?? -1,
-                    detail: (stderr
-                        .toString()
-                        .split(/\r?\n/)
-                        .filter((line) => line.trim())
-                        .at(-1) ?? "").slice(0, 200),
+                    detail: gitErrorDetail(stderr.toString()),
                 }));
         });
     });
+}
+/**
+ * 从 git 的报错输出里挑给主人看的那一句。以前取最后一行，推送被拒时最后一行是
+ * 「hint: See the 'Note about fast-forwards' …」这种提示，真正的原因（! [rejected]、fatal:、error:）在前面。
+ * 先找说原因的行，没有再退到最后一行不是 hint 的。
+ */
+export function gitErrorDetail(stderr) {
+    const lines = stderr
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const cause = lines.find((l) => /^(fatal|error):/i.test(l)) ??
+        lines.find((l) => /^!\s*\[/.test(l)) ??
+        lines.findLast((l) => !/^hint:/i.test(l)) ??
+        lines.at(-1) ??
+        "";
+    return cause.slice(0, 200);
 }

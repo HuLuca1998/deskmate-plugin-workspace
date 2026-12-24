@@ -3,7 +3,8 @@ import { chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { GitReader } from "./git.ts";
-import { GitWriter, riskyConfig } from "./git-write.ts";
+import { gitErrorDetail } from "./git-run.ts";
+import { BRANCH, GitWriter, riskyConfig } from "./git-write.ts";
 import { apiCode, fixture } from "../../test/workspace-fixture.ts";
 
 /**
@@ -306,4 +307,25 @@ test("推送：配置里的上游分支名带冒号、星号的不认，当成�
   const plan = await s.writer.pushPlan(s.repo, "main");
   assert.equal(plan.remoteBranch, "main");
   assert.equal(plan.tracked, false);
+});
+
+test("分支名照 git 的规矩认：中文、带 # 的合法名字能过；会变成选项、改掉 refspec 意思的不行", () => {
+  for (const ok of ["main", "feat/open-1.8", "功能/登录", "fix#12", "release/v1.2+hotfix", "user@work"])
+    assert.ok(BRANCH.test(ok), ok);
+  for (const bad of ["-x", "a..b", "a b", "a:b", "a*", "a~1", "a^", "a?", "a[1]", "a\\b", "a/", "a//b", ".hidden", "a/.b", "x.lock", "a@{1}", ""])
+    assert.ok(!BRANCH.test(bad), JSON.stringify(bad));
+});
+
+test("git 报错挑说原因的那一行，不拿最后一行的 hint 当原因", () => {
+  const rejected = [
+    "To github.com:a/b.git",
+    " ! [rejected]        main -> main (fetch first)",
+    "error: failed to push some refs to 'github.com:a/b.git'",
+    "hint: Updates were rejected because the remote contains work that you do",
+    "hint: See the 'Note about fast-forwards' in 'git push --help' for details.",
+  ].join("\n");
+  assert.equal(gitErrorDetail(rejected), "error: failed to push some refs to 'github.com:a/b.git'");
+  assert.equal(gitErrorDetail("fatal: not a git repository\n"), "fatal: not a git repository");
+  assert.equal(gitErrorDetail("something odd\nhint: try again"), "something odd");
+  assert.equal(gitErrorDetail(""), "");
 });
