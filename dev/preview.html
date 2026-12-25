@@ -124,6 +124,7 @@
 
     <script type="module">
       import { createMockGit } from "./mock-git.js";
+      import { rankFiles } from "../dist/core/find.js";
 
       function buildThemeVars(scheme) {
         const dark = scheme === "dark";
@@ -373,6 +374,11 @@
         });
       };
       window.__DESKMATE_DEV_CALLS__ = () => ({ ...callCounts });
+      // 像主人在宿主的设置面板里改了插件设置
+      window.__DESKMATE_DEV_SET_SETTING__ = (key, value) => {
+        settingsStore[key] = value;
+        for (const fn of settingsListeners) fn({ ...settingsStore });
+      };
       window.__DESKMATE_DEV_SET_WRITE_RESULT__ = (cfg) => mockGit.setWriteConfig(cfg);
 
       function createMockCtx() {
@@ -415,7 +421,8 @@
             async projects() { return [{ id: projectId, name: fixture.repoName || projectId }]; },
             async list(project, dir) {
               callCounts.list++;
-              if (project === "empty-proj") return { entries: [], truncated: false };
+              // 空项目：脚本可以往 __DESKMATE_DEV_EMPTY_ENTRIES__ 里放条目，模拟「agent 开始往里写文件」
+              if (project === "empty-proj") return { entries: dir === "" ? (window.__DESKMATE_DEV_EMPTY_ENTRIES__ ?? []) : [], truncated: false };
               if (project === "stress-50k") return dir === "" ? getStressEntries() : { entries: [], truncated: false };
               const hit = fixture.listings[dir];
               if (!hit) throw apiErr(40408, "err.workspace.notFound", { path: dir });
@@ -547,6 +554,15 @@
           "workspace.stat": (r) => workspace.stat(r.project, r.paths),
           "workspace.read": (r) => workspace.read(r.project, r.path),
           "workspace.content": (r) => workspace.content(r.project, r.path),
+          // 按名字找文件：夹具里所有目录列表里的文件，用和真后台同一个排序函数
+          "workspace.find": (r) => {
+            if (failMode === "find") throw apiErr(50211, "err.git.failed", { detail: "fatal: boom" });
+            const all = [];
+            for (const [dir, listing] of Object.entries(fixture.listings)) {
+              for (const e of listing.entries ?? []) if (e.kind === "file") all.push(dir ? `${dir}/${e.name}` : e.name);
+            }
+            return { ...rankFiles(all, r.query, { limit: r.limit ?? 200, includeHidden: r.includeHidden !== false }), partial: false };
+          },
           // 本地预览不真去开访达：记下最后一次请求给截图脚本断言；?fail=open 模拟打不开
           "workspace.openDefault": (r) => {
             if (failMode === "open") throw apiErr(40408, "err.workspace.notFound", { path: r.path });
