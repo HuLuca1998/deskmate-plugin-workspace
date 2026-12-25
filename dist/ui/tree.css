@@ -146,6 +146,18 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
+/* 按名字找文件时名字后面的所在目录：淡色小字，放不下就省略 */
+.tree-name-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
 .tree-name-plain {
   flex: 1;
   min-width: 0;

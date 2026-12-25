@@ -8,6 +8,7 @@ import {
   computeVirtualWindow,
   FileTreeStore,
   isPathIgnoredByRules,
+  computeTreeKeyActionAt, nearestScrollTop, pickTabStop,
   parseGitIgnore, rowToRefocus } from "./tree.ts";
 
 describe("FileTreeStore 懒展开与扁平化", () => {
@@ -399,5 +400,46 @@ describe(".gitignore 规则：字符类、** 和怪规则", () => {
     const ms = performance.now() - start;
     assert.ok(ms < 1500, `用了 ${Math.round(ms)} ms`);
     assert.equal(isPathIgnoredByRules(`${"a".repeat(60)}!`, false, rules), true);
+  });
+});
+
+describe("列表的键盘导航：按下标取行、翻页、Tab 停靠点、就近滚动", () => {
+  // 0..49 共 50 行，第 5、6 行是不可交互的提示行
+  const rowAt = (i: number) => (i >= 0 && i < 50 ? { depth: 0, expandable: false, expanded: false, interactive: i !== 5 && i !== 6 } : undefined);
+
+  it("computeTreeKeyActionAt：只问当前行附近的行，不要整份行数组", () => {
+    const asked: number[] = [];
+    const spy = (i: number) => { asked.push(i); return rowAt(i); };
+    assert.deepEqual(computeTreeKeyActionAt(50, spy, 4, "ArrowDown"), { type: "focus", index: 7 });
+    assert.ok(asked.length <= 5, `问了 ${asked.length} 行`);
+    assert.deepEqual(computeTreeKeyActionAt(50, rowAt, 7, "ArrowUp"), { type: "focus", index: 4 });
+    assert.equal(computeTreeKeyActionAt(50, rowAt, 49, "ArrowDown"), null);
+    assert.equal(computeTreeKeyActionAt(50, rowAt, 99, "ArrowDown"), null);
+  });
+
+  it("PageDown / PageUp 一次挪一页，落在提示行上就近找，到头就停在头上", () => {
+    assert.deepEqual(computeTreeKeyActionAt(50, rowAt, 10, "PageDown", 12), { type: "focus", index: 22 });
+    assert.deepEqual(computeTreeKeyActionAt(50, rowAt, 45, "PageDown", 12), { type: "focus", index: 49 });
+    assert.deepEqual(computeTreeKeyActionAt(50, rowAt, 17, "PageUp", 12), { type: "focus", index: 4 }, "第 5 行是提示行，顺着方向找到第 4 行");
+    assert.deepEqual(computeTreeKeyActionAt(50, rowAt, 3, "PageUp", 12), { type: "focus", index: 0 });
+    assert.equal(computeTreeKeyActionAt(50, rowAt, 0, "PageUp", 12), null);
+  });
+
+  it("pickTabStop：上次聚焦的行还挂着就是它，滚走了是挂着的第一条能聚焦的；一条都没有回 -1", () => {
+    const focusable = (i: number) => i !== 5 && i !== 6;
+    assert.equal(pickTabStop(0, 30, 12, focusable), 12);
+    assert.equal(pickTabStop(20, 50, 12, focusable), 20, "停靠的那一行滚出去了");
+    assert.equal(pickTabStop(5, 30, 5, focusable), 7, "停靠点落在提示行上：换成第一条能聚焦的");
+    assert.equal(pickTabStop(5, 7, 0, focusable), -1);
+    assert.equal(pickTabStop(0, 0, 0, focusable), -1);
+  });
+
+  it("nearestScrollTop：看得见就不动，在上面贴顶，在下面贴底", () => {
+    // 行高 24，视口 240（10 行），现在滚到 240（第 10–19 行）
+    assert.equal(nearestScrollTop(12, 24, 240, 240), 240);
+    assert.equal(nearestScrollTop(9, 24, 240, 240), 216);
+    assert.equal(nearestScrollTop(20, 24, 240, 240), 264);
+    assert.equal(nearestScrollTop(19, 24, 240, 240), 240, "最后一行整行看得见");
+    assert.equal(nearestScrollTop(0, 24, 240, 240), 0);
   });
 });

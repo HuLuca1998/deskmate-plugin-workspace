@@ -1,4 +1,4 @@
-import { computeVirtualWindow, rowToRefocus } from "../core/tree.js";
+import { computeVirtualWindow, nearestScrollTop, pickTabStop, rowToRefocus } from "../core/tree.js";
 /**
  * 固定行高虚拟滚动容器（按下标复用 DOM 节点）：
  * - 只增删进出视口的行，保留已有行的文本选区、键盘焦点与 DOM 子树；
@@ -14,6 +14,11 @@ export class VirtualList {
     renderRow;
     onClick;
     keyOf;
+    roving;
+    /** 停靠点在哪一行、那一行当时是谁（数据换了一批后靠它认回同一行） */
+    tabStop = 0;
+    tabStopItem;
+    onFocusIn;
     items = [];
     /** 末尾临时垫的空白：让靠近末尾的一行也能滚到顶上（打开文件夹时用）；滚回去用不着了就撤 */
     tailPad = 0;
@@ -33,6 +38,7 @@ export class VirtualList {
         this.renderRow = opts.renderRow;
         this.onClick = opts.onClick;
         this.keyOf = opts.keyOf;
+        this.roving = opts.roving === true;
         this.spacer = document.createElement("div");
         this.spacer.className = "vlist-spacer";
         this.viewport = document.createElement("div");
@@ -43,6 +49,20 @@ export class VirtualList {
         this.container.addEventListener("scroll", this.onScroll, { passive: true });
         this.resizeObserver = new ResizeObserver(() => this.scheduleRender(false));
         this.resizeObserver.observe(this.container);
+        if (this.roving) {
+            this.onFocusIn = (ev) => {
+                const row = ev.target instanceof Element ? ev.target.closest("[data-vidx]") : null;
+                if (!row || row.parentElement !== this.viewport)
+                    return;
+                const idx = Number(row.dataset.vidx);
+                if (!Number.isInteger(idx) || idx === this.tabStop)
+                    return;
+                this.tabStop = idx;
+                this.tabStopItem = this.items[idx];
+                this.applyRoving();
+            };
+            this.viewport.addEventListener("focusin", this.onFocusIn);
+        }
         if (this.onClick) {
             this.onViewportClick = (ev) => {
                 const target = ev.target instanceof Element ? ev.target.closest("[data-vidx]") : null;
@@ -57,6 +77,11 @@ export class VirtualList {
         }
     }
     setItems(items, preserveScroll = true) {
+        // 停靠点跟着那一行走（按 keyOf 认），认不出来就留在原来的位置
+        if (this.roving) {
+            this.tabStop = Math.max(0, rowToRefocus(items, this.tabStop, this.tabStopItem, this.keyOf));
+            this.tabStopItem = items[this.tabStop];
+        }
         this.items = items;
         if (!preserveScroll)
             this.container.scrollTop = 0;
@@ -70,16 +95,28 @@ export class VirtualList {
         this.container.scrollTop = Math.max(0, top);
         this.renderNow(false, false);
     }
-    scrollToIndex(index) {
+    /**
+     * 把某一行滚进视野。默认摆到视口 1/3 处（定位、跟随：让它显眼）；
+     * "nearest" 只滚到刚好露出（键盘一行一行走：摆到 1/3 的话走到底边时一次跳 2/3 屏）。
+     */
+    scrollToIndex(index, mode = "third") {
         if (this.items.length === 0)
             return;
         const clamped = Math.max(0, Math.min(this.items.length - 1, index));
         const targetTop = clamped * this.rowHeight;
         const viewH = this.container.clientHeight || 400;
-        if (targetTop < this.container.scrollTop || targetTop + this.rowHeight > this.container.scrollTop + viewH) {
+        if (mode === "nearest") {
+            this.container.scrollTop = nearestScrollTop(clamped, this.rowHeight, this.container.scrollTop, viewH);
+        }
+        else if (targetTop < this.container.scrollTop || targetTop + this.rowHeight > this.container.scrollTop + viewH) {
             this.container.scrollTop = Math.max(0, targetTop - Math.floor(viewH / 3));
         }
         this.renderNow(false, false);
+    }
+    /** 滚到那一行并把键盘焦点给它（方向键导航用） */
+    focusIndex(index) {
+        this.scrollToIndex(index, "nearest");
+        this.mounted.get(index)?.focus({ preventScroll: true });
     }
     /** 原地更新当前已挂载行的状态（如切选中态），零节点重建。 */
     patchMounted(fn) {
@@ -103,6 +140,8 @@ export class VirtualList {
         this.container.removeEventListener("scroll", this.onScroll);
         if (this.onViewportClick)
             this.viewport.removeEventListener("click", this.onViewportClick);
+        if (this.onFocusIn)
+            this.viewport.removeEventListener("focusin", this.onFocusIn);
         this.resizeObserver.disconnect();
         this.mounted.clear();
         this.mountedItems.clear();
@@ -129,6 +168,21 @@ export class VirtualList {
             return;
         this.lastStart = win.start;
         this.lastEnd = win.end;
+        this.renderWindow(win.start, win.end, force, forceAll);
+        this.applyRoving();
+    }
+    /** 只有停靠点那一行 tabindex=0，别的可聚焦行 -1（方向键、程序聚焦照样到得了） */
+    applyRoving() {
+        if (!this.roving)
+            return;
+        const focusable = (idx) => this.mounted.get(idx) instanceof HTMLButtonElement;
+        const stop = pickTabStop(this.lastStart, this.lastEnd, this.tabStop, focusable);
+        for (const [idx, node] of this.mounted)
+            if (node instanceof HTMLButtonElement)
+                node.tabIndex = idx === stop ? 0 : -1;
+    }
+    renderWindow(start, end, force, forceAll) {
+        const win = { start, end };
         // 行是按「下标 + 对象引用」认的，而调用方每次刷新都交新对象：焦点所在的那一行会被拆掉重建，
         // 焦点落回 body，方向键导航走一步就断（任何一次 git status 广播也会触发）。先记下焦点在哪一行，重建完放回去
         const active = document.activeElement;

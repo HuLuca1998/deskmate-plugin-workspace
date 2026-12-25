@@ -39,6 +39,12 @@ export type WorkspaceText =
   /** encoding 只在文件不是 UTF-8 时有：gb18030 是按它解出来的，unknown 是认不出、硬按 UTF-8 解的（可能是乱码） */
   | { binary: false; size: number; text: string; truncated: boolean; encoding?: "gb18030" | "unknown" };
 
+export interface WorkspaceFindResult {
+  paths: string[];
+  total: number;
+  partial: boolean;
+}
+
 export interface WorkspaceInvalidation {
   project: string;
   epoch: number;
@@ -140,6 +146,11 @@ export interface WorkspaceApi {
   stat(project: string, paths: string[]): Promise<WorkspaceStat[]>;
   read(project: string, path: string, opts?: { maxBytes?: number }): Promise<WorkspaceText>;
   contentUrl(project: string, path: string): Promise<string>;
+  /**
+   * 按名字在整个项目里找文件：paths 是排好先后的前若干个（最多 200），total 是一共匹配多少，
+   * partial 是文件清单没列全（没找到不等于没有）。
+   */
+  find(project: string, query: string, opts?: { includeIgnored?: boolean; includeHidden?: boolean; limit?: number }): Promise<WorkspaceFindResult>;
   /** revealed：这个文件「打开」就是运行它（终端脚本、应用包……），后台没有打开，改成在访达里选中 */
   openDefault(project: string, path: string): Promise<{ path: string; revealed?: boolean }>;
   reveal(project: string, path: string): Promise<{ path: string }>;

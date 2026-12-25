@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifyGitStatus, parseGitStatusMessage, summarizeBranch } from "./git-status.ts";
+import { classifyGitStatus, gitBadgeLabel, parseGitStatusMessage, summarizeBranch } from "./git-status.ts";
 
 describe("classifyGitStatus 状态归类与脏目录计算", () => {
   it("正确拆分冲突、暂存、未暂存、未跟踪，且同时修改暂存与工作区的文件会进入两边", () => {
@@ -96,5 +96,9 @@ describe("classifyGitStatus 状态归类与脏目录计算", () => {
     const ok = parseGitStatusMessage({ project: "p1", status: { branch: { head: "main" }, files: [] } });
     assert.equal(ok?.project, "p1");
     assert.equal(ok?.status.branch.head, "main");
+  });
+
+  it("gitBadgeLabel 给状态字母一个中文说法", () => {
+    assert.deepEqual(["M", "A", "D", "R", "?", "U", "X"].map(gitBadgeLabel), ["已修改", "已添加", "已删除", "已改名", "未跟踪", "有冲突", "有改动"]);
   });
 });

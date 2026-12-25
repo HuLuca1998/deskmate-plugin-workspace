@@ -18,6 +18,7 @@ export function createWorkspace(ctx) {
             list: (project, dir, opts) => call("workspace.list", { project, dir, ...opts }),
             stat: (project, paths) => call("workspace.stat", { project, paths }),
             read: (project, path, opts) => call("workspace.read", { project, path, ...opts }),
+            find: (project, query, opts) => call("workspace.find", { project, query, ...opts }),
             openDefault: (project, path) => call("workspace.openDefault", { project, path }),
             reveal: (project, path) => call("workspace.reveal", { project, path }),
             async contentUrl(project, path) {

@@ -1,65 +1,87 @@
 /**
- * 通用浮动上下文菜单容器（供文件树与 Git 分支树右键 / ContextMenu / Shift+F10 菜单共用）：
- * - 点击外部关闭；
- * - Escape 关闭并归还焦点，ArrowDown / ArrowUp 在 `.menu-item` 间循环移动焦点；
- * - 自动限制弹层在视口边界内，退场复用 page-runtime 的 dismissPopover 动效。
+ * 通用浮动菜单容器：右键菜单（文件树、Git 分支树）和按钮点出来的菜单（文件树「更多」、预览「更多」、面包屑的祖先目录）共用。
+ * - 打开后焦点进菜单；↑ ↓ Home End 在 `.menu-item` 间移动，Esc / Tab 关掉并把焦点还给来处；
+ * - 点菜单外面、点到宿主别处（本页面失焦）都关；
+ * - 夹在视口里：横向、纵向都夹，比视口还高的由样式里的 max-height 加滚动条兜住；
+ * - 退场复用 page-runtime 的 dismissPopover 动效。
  */
 import { clampPopoverLeft } from "../core/files-state.ts";
 import { dismissPopover } from "./page-runtime.ts";
 
+const EDGE = 6;
+
 export class FloatingContextMenu {
   private pop: HTMLElement | null = null;
   private returnFocusEl: HTMLElement | null = null;
+  private trigger: HTMLElement | null = null;
   private readonly onDocPointerDown: (ev: PointerEvent) => void;
   private readonly onDocKeyDown: (ev: KeyboardEvent) => void;
+  private readonly onWindowBlur: () => void;
 
   constructor() {
     this.onDocPointerDown = (ev) => {
-      if (this.pop && !this.pop.contains(ev.target as Node)) this.close(false);
+      if (!this.pop || this.pop.contains(ev.target as Node)) return;
+      // 点的是打开它的那个按钮：留给按钮自己的点击去关（不然这里先关了，点击又把它打开）
+      if (this.trigger?.contains(ev.target as Node)) return;
+      this.close(false);
     };
     this.onDocKeyDown = (ev) => {
       if (!this.pop) return;
-      if (ev.key === "Escape") {
+      if (ev.key === "Escape" || ev.key === "Tab") {
+        // Tab 也关：菜单挂在页面末尾，焦点带出去以后它还开着就够不回来了
         ev.preventDefault();
         ev.stopPropagation();
         this.close(true);
         return;
       }
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
         ev.preventDefault();
         const btns = [...this.pop.querySelectorAll<HTMLButtonElement>(".menu-item")];
         if (btns.length === 0) return;
         const cur = btns.indexOf(document.activeElement as HTMLButtonElement);
         const delta = ev.key === "ArrowDown" ? 1 : -1;
-        const next = cur < 0 ? (delta > 0 ? 0 : btns.length - 1) : (cur + delta + btns.length) % btns.length;
+        const next = ev.key === "Home" ? 0 : ev.key === "End" ? btns.length - 1
+          : cur < 0 ? (delta > 0 ? 0 : btns.length - 1) : (cur + delta + btns.length) % btns.length;
         btns[next]?.focus();
       }
     };
+    this.onWindowBlur = () => { if (this.pop) this.close(false); };
     document.addEventListener("pointerdown", this.onDocPointerDown, true);
     document.addEventListener("keydown", this.onDocKeyDown, true);
+    window.addEventListener("blur", this.onWindowBlur);
   }
 
   get isOpen(): boolean { return this.pop !== null; }
+  /** 现在开着的菜单是不是这个按钮点出来的（按钮再点一下是关） */
+  openedBy(trigger: HTMLElement): boolean { return this.pop !== null && this.trigger === trigger; }
 
-  open(pop: HTMLElement, opts: { x: number; y: number; minWidth?: number; returnFocusEl: HTMLElement | null }): void {
+  /**
+   * trigger：点出这个菜单的按钮（「更多」之类）。给了它，菜单关掉时焦点还给它，并替它维护 aria-expanded；
+   * 右键菜单没有按钮，用 returnFocusEl 指明焦点还给谁。
+   */
+  open(pop: HTMLElement, opts: { x: number; y: number; minWidth?: number; returnFocusEl?: HTMLElement | null; trigger?: HTMLElement }): void {
     this.close(false, true);
     document.body.appendChild(pop);
-    const rect = pop.getBoundingClientRect();
-    const width = Math.max(opts.minWidth ?? 180, Math.round(rect.width));
-    const height = Math.max(40, Math.round(rect.height));
-    pop.style.left = `${clampPopoverLeft(opts.x, window.innerWidth, width)}px`;
-    pop.style.top = `${Math.max(6, Math.min(opts.y, window.innerHeight - height - 6))}px`;
+    // 用布局尺寸量（offsetWidth / offsetHeight）：弹层这时正处在进场动画的第一帧（scale 0.96），按画出来的矩形量会偏小
+    const width = Math.max(opts.minWidth ?? 180, pop.offsetWidth);
+    const height = Math.max(40, pop.offsetHeight);
+    pop.style.left = `${clampPopoverLeft(opts.x, window.innerWidth, width, EDGE)}px`;
+    pop.style.top = `${Math.max(EDGE, Math.min(opts.y, window.innerHeight - height - EDGE))}px`;
 
     this.pop = pop;
-    this.returnFocusEl = opts.returnFocusEl;
+    this.trigger = opts.trigger ?? null;
+    this.returnFocusEl = opts.returnFocusEl ?? opts.trigger ?? null;
+    this.trigger?.setAttribute("aria-expanded", "true");
     pop.querySelector<HTMLButtonElement>(".menu-item")?.focus();
   }
 
   close(restoreFocus: boolean, immediate = false): void {
     const prev = this.pop;
     const focusBack = this.returnFocusEl;
+    this.trigger?.setAttribute("aria-expanded", "false");
     this.pop = null;
     this.returnFocusEl = null;
+    this.trigger = null;
     if (prev) {
       if (immediate) prev.remove();
       else dismissPopover(prev);
@@ -71,5 +93,6 @@ export class FloatingContextMenu {
     this.close(false, true);
     document.removeEventListener("pointerdown", this.onDocPointerDown, true);
     document.removeEventListener("keydown", this.onDocKeyDown, true);
+    window.removeEventListener("blur", this.onWindowBlur);
   }
 }

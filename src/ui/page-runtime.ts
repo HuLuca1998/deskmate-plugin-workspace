@@ -91,6 +91,8 @@ interface SessionViewHostOptions {
   onInvalidation: (projectId: string, notice: WorkspaceInvalidation) => void;
   /** 看着时要盯的目录和文件（workspace.changes 每次查之前取） */
   watchInterest?: () => WatchInterest;
+  /** 没就绪的状态里哪些也要盯着项目的变化（文件树的「空目录」：有文件了要自己出来） */
+  watchInMode?: (mode: string) => boolean;
   onGitStatus?: (status: WorkspaceStatus) => void;
   readView: () => Omit<ViewReport, "session" | "view" | "project" | "active"> | null;
 }
@@ -152,7 +154,10 @@ export class SessionViewHost {
         void this.reload(false);
         return;
       }
-      if (this.mode !== "ready") return;
+      if (this.mode !== "ready") {
+        if (this.opts.watchInMode?.(this.mode)) this.startWatch(this.viewCtx.project, false);
+        return;
+      }
       this.startWatch(this.viewCtx.project, false);
       this.pushViewNow();
     });
@@ -320,7 +325,10 @@ export class SessionViewHost {
     }
     const result = await this.opts.loadView(projectId, keepSelection, token);
     if (this.isStale(token)) return;
-    if (result !== "ready") return;
+    if (result !== "ready") {
+      if (this.opts.watchInMode?.(this.mode)) this.startWatch(projectId, true);
+      return;
+    }
 
     this.setMode("ready");
     this.startWatch(projectId, true);

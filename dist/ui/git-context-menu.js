@@ -25,7 +25,8 @@ export class GitContextMenu {
                 copy.appendChild(el("span", "git-ctx-hint", item.hint));
             btn.appendChild(copy);
             btn.addEventListener("click", () => {
-                this.host.close(false, true);
+                // 焦点还给原来那一行（键盘开的菜单选完不用再 Tab 回来）；选的动作要是把列表重画了，虚拟列表会认回同一行
+                this.host.close(true, true);
                 opts.onSelect(item);
             });
             pop.appendChild(btn);

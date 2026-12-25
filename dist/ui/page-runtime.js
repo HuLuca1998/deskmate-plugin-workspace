@@ -137,8 +137,11 @@ export class SessionViewHost {
                 void this.reload(false);
                 return;
             }
-            if (this.mode !== "ready")
+            if (this.mode !== "ready") {
+                if (this.opts.watchInMode?.(this.mode))
+                    this.startWatch(this.viewCtx.project, false);
                 return;
+            }
             this.startWatch(this.viewCtx.project, false);
             this.pushViewNow();
         });
@@ -328,8 +331,11 @@ export class SessionViewHost {
         const result = await this.opts.loadView(projectId, keepSelection, token);
         if (this.isStale(token))
             return;
-        if (result !== "ready")
+        if (result !== "ready") {
+            if (this.opts.watchInMode?.(this.mode))
+                this.startWatch(projectId, true);
             return;
+        }
         this.setMode("ready");
         this.startWatch(projectId, true);
         const queued = this.openQueue.take();

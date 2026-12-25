@@ -86,6 +86,11 @@ export function classifyGitStatus(status, opts) {
         eachAncestor(rel, (d) => dirtyDirCounts.set(d, (dirtyDirCounts.get(d) ?? 0) + 1));
     return { unmerged, staged, unstaged, untracked, ignoredPaths, fileDecorations, dirtyDirs, dirtyDirCounts, totalChanges: unique.size };
 }
+const BADGE_LABELS = {
+    M: "已修改", A: "已添加", D: "已删除", R: "已改名", C: "已复制", T: "类型变了", "?": "未跟踪", U: "有冲突",
+};
+/** 状态字母的中文说法（行尾那个字母的悬停提示和读屏文字） */
+export const gitBadgeLabel = (badge) => BADGE_LABELS[badge] ?? "有改动";
 export const GIT_STATUS_TOPIC = "git-status";
 export function parseGitStatusMessage(raw) {
     if (!raw || typeof raw !== "object")

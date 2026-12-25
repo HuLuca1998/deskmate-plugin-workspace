@@ -194,46 +194,52 @@ export function compactTrieChain(start) {
     return { node, label, compactIds };
 }
 export function computeTreeKeyAction(rows, activeIndex, key) {
-    const cur = rows[activeIndex];
+    return computeTreeKeyActionAt(rows.length, (i) => rows[i], activeIndex, key);
+}
+/**
+ * 同上，但按下标取行，不要整份行数组：算一次按键只看当前行附近，调用方不用为每次按键把几万行各建一个对象。
+ * PageUp / PageDown 一次挪 pageSize 行（落在不可交互的行上就近找）。
+ */
+export function computeTreeKeyActionAt(count, rowAt, activeIndex, key, pageSize = 10) {
+    const cur = rowAt(activeIndex);
     if (!cur)
         return null;
     const findStep = (start, delta) => {
-        for (let i = start + delta; i >= 0 && i < rows.length; i += delta) {
-            if (rows[i]?.interactive)
+        for (let i = start + delta; i >= 0 && i < count; i += delta) {
+            if (rowAt(i)?.interactive)
                 return i;
         }
         return -1;
     };
-    if (key === "ArrowDown") {
-        const next = findStep(activeIndex, 1);
-        return next >= 0 ? { type: "focus", index: next } : null;
-    }
-    if (key === "ArrowUp") {
-        const prev = findStep(activeIndex, -1);
-        return prev >= 0 ? { type: "focus", index: prev } : null;
-    }
-    if (key === "Home") {
-        const first = findStep(-1, 1);
-        return first >= 0 ? { type: "focus", index: first } : null;
-    }
-    if (key === "End") {
-        const last = findStep(rows.length, -1);
-        return last >= 0 ? { type: "focus", index: last } : null;
+    const focus = (index) => (index >= 0 && index !== activeIndex ? { type: "focus", index } : null);
+    if (key === "ArrowDown")
+        return focus(findStep(activeIndex, 1));
+    if (key === "ArrowUp")
+        return focus(findStep(activeIndex, -1));
+    if (key === "Home")
+        return focus(findStep(-1, 1));
+    if (key === "End")
+        return focus(findStep(count, -1));
+    if (key === "PageDown" || key === "PageUp") {
+        const delta = key === "PageDown" ? 1 : -1;
+        const want = Math.max(0, Math.min(count - 1, activeIndex + delta * Math.max(1, pageSize)));
+        // 目标行不可交互（提示行）：先顺着方向往前找，到头了再往回找
+        const at = rowAt(want)?.interactive ? want : findStep(want, delta) >= 0 ? findStep(want, delta) : findStep(want, -delta);
+        return focus(at);
     }
     if (key === "ArrowRight") {
         if (cur.expandable && !cur.expanded)
             return { type: "expand", index: activeIndex };
-        if (cur.expandable && cur.expanded) {
-            const next = findStep(activeIndex, 1);
-            return next >= 0 ? { type: "focus", index: next } : null;
-        }
+        if (cur.expandable && cur.expanded)
+            return focus(findStep(activeIndex, 1));
         return null;
     }
     if (key === "ArrowLeft") {
         if (cur.expandable && cur.expanded)
             return { type: "collapse", index: activeIndex };
         for (let i = activeIndex - 1; i >= 0; i--) {
-            if (rows[i].interactive && rows[i].depth < cur.depth)
+            const row = rowAt(i);
+            if (row?.interactive && row.depth < cur.depth)
                 return { type: "focus", index: i };
         }
         return null;
@@ -241,6 +247,31 @@ export function computeTreeKeyAction(rows, activeIndex, key) {
     if (key === "Enter" || key === " ")
         return { type: "activate", index: activeIndex };
     return null;
+}
+/**
+ * 虚拟列表里哪一行是 Tab 停靠点。几千行都是按钮时每一行都是停靠点，键盘用户要按几千下 Tab 才出得去；
+ * 改成整个列表只有一个停靠点（方向键在行之间走）：上次聚焦的那一行还挂在页面上就是它，
+ * 滚走了就是当前挂着的第一条能聚焦的行。start / end 是挂着的下标范围（end 不含）。一条能聚焦的都没有回 -1。
+ */
+export function pickTabStop(start, end, preferred, focusable) {
+    if (preferred >= start && preferred < end && focusable(preferred))
+        return preferred;
+    for (let i = start; i < end; i++)
+        if (focusable(i))
+            return i;
+    return -1;
+}
+/**
+ * 键盘一行一行走时该滚到哪：那一行已经整行看得见就不动，在上面就滚到它贴着顶，在下面就滚到它贴着底。
+ * （定位、跟随用的是「摆到视口 1/3 处」；拿它给逐行移动用的话，走到底边时一次跳 2/3 屏。）
+ */
+export function nearestScrollTop(index, rowHeight, scrollTop, viewHeight) {
+    const top = index * rowHeight;
+    if (top < scrollTop)
+        return top;
+    if (top + rowHeight > scrollTop + viewHeight)
+        return Math.max(0, top + rowHeight - viewHeight);
+    return scrollTop;
 }
 /** 纯逻辑文件树状态：懒加载目录缓存、预计算忽略集合、局部展开折叠、紧凑目录链与失效规划。 */
 export class FileTreeStore {

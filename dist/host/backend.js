@@ -4,6 +4,7 @@ import { ChangeChecker } from "./changes.js";
 import { readContent } from "./content.js";
 import { decodeText } from "./decode.js";
 import { ApiError, ERRORS } from "./errors.js";
+import { findFiles } from "./find.js";
 import { GitReader, repoView } from "./git.js";
 import { GitWriter } from "./git-write.js";
 import { openWithDefault, revealInFinder } from "./open-system.js";
@@ -135,6 +136,13 @@ export function workspaceCommands(deps = {}) {
         return { binary: false, size: result.size, ...decodeText(result.bytes, result.truncated), truncated: result.truncated };
     });
     files("content", (dir, r) => readContent(dir, text(r.path, "path")));
+    // 文件树的筛选框：按名字在整个项目里找（只回路径）
+    files("find", (dir, r, ctx) => findFiles(dir, {
+        query: text(r.query, "query"),
+        includeIgnored: boolean(r.includeIgnored, "includeIgnored"),
+        includeHidden: boolean(r.includeHidden, "includeHidden"),
+        limit: integer(r.limit, "limit", 200),
+    }, { signal: ctx.signal }));
     files("openDefault", (dir, r) => openWithDefault(dir, text(r.path, "path")));
     files("reveal", (dir, r) => revealInFinder(dir, text(r.path, "path")));
     // 页面看得见时每 1.5 秒来一次：便宜地看项目变没变（见 changes.ts）
