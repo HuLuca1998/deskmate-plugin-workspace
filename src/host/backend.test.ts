@@ -48,6 +48,15 @@ test("后台文件调用拒绝跨项目根的路径和符号链接，并每次�
   await assert.rejects(workspace.stat("p", ["."]), { code: 40404 });
 });
 
+test("workspace.read：不是 UTF-8 的文件带上用了哪种编码，UTF-8 的不带这个字段", async (t) => {
+  const f = fixture(t);
+  f.write("gbk.txt", Buffer.from([0xd6, 0xd0, 0xce, 0xc4]));
+  f.write("utf8.txt", "中文");
+  const { workspace } = setup(t, { list: async () => [{ id: "p", name: "Demo", path: f.root }] });
+  assert.deepEqual(await workspace.read("p", "gbk.txt"), { binary: false, size: 4, text: "中文", encoding: "gb18030", truncated: false });
+  assert.deepEqual(await workspace.read("p", "utf8.txt"), { binary: false, size: 6, text: "中文", truncated: false });
+});
+
 test("workspace.content 超过上限报 41300，上限内的文件生成带 MIME 的 blob URL", async (t) => {
   const f = fixture(t);
   f.write("large.png", "");

@@ -2,7 +2,7 @@
  * 文件树与预览页共用的纯逻辑辅助计算（无 DOM 依赖，可独立单测）。
  */
 import type { WorkspaceEntry } from "../sdk/deskmate.ts";
-import { isPreviewImage } from "./format.ts";
+import { formatBytes, isPreviewImage } from "./format.ts";
 import { computeLineStates, detectLanguage, type LanguageId } from "./highlight.ts";
 import { exceedsRichPreviewLimit } from "./markdown.ts";
 import type { FlatTreeRow } from "./tree.ts";
@@ -22,6 +22,34 @@ export interface PreparedTextPreview {
   lang: LanguageId;
   gutterDigits: number;
   plainFallback: boolean;
+  /** 行数超过 MAX_PREVIEW_LINES 时原本有多少行（lines 只留了前面那些）；没超就没有这个字段 */
+  totalLines?: number;
+}
+
+/**
+ * 预览最多画多少行。虚拟列表的总高度 = 行数 × 行高，浏览器单个元素的高度有上限（Chrome 约 3355 万像素），
+ * 20px 行高到 167 万行就滚不到后面了，而且没有任何提示：超过的截掉并在横幅里说。
+ */
+export const MAX_PREVIEW_LINES = 1_500_000;
+
+/**
+ * 文本预览顶上的那条说明：是不是按别的编码解的、是不是没读全、是不是行数太多只画了一部分、为什么没高亮。
+ * 几条都成立就都说（以前只说一条，文件没读全时主人不知道）；都没有回 null。
+ */
+export function textPreviewBanner(o: {
+  truncated: boolean;
+  size: number;
+  plainFallback?: boolean;
+  encoding?: "gb18030" | "unknown" | undefined;
+  totalLines?: number | undefined;
+}): string | null {
+  const parts: string[] = [];
+  if (o.encoding === "gb18030") parts.push("这个文件不是 UTF-8 编码，按 GB18030 显示。");
+  else if (o.encoding === "unknown") parts.push("这个文件不是 UTF-8 编码，认不出是哪一种，下面可能有乱码。");
+  if (o.truncated) parts.push(`文件较大（共 ${formatBytes(o.size)}），只显示了开头一段。`);
+  if (o.totalLines !== undefined) parts.push(`行数太多（共 ${o.totalLines.toLocaleString("en-US")} 行），只显示前 ${MAX_PREVIEW_LINES.toLocaleString("en-US")} 行。`);
+  if (o.plainFallback) parts.push("文件超过 2 MiB 或 5 万行，已关闭语法高亮。");
+  return parts.length ? parts.join(" ") : null;
 }
 
 export interface FilteredSiblingList {
@@ -115,10 +143,12 @@ export function prepareTextPreview(
   text: string,
   sizeBytes?: number,
 ): PreparedTextPreview {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const plainFallback = exceedsRichPreviewLimit(lines.length, sizeBytes);
+  let lines = text.replace(/\r\n/g, "\n").split("\n");
+  const totalLines = lines.length > MAX_PREVIEW_LINES ? lines.length : undefined;
+  if (totalLines !== undefined) lines = lines.slice(0, MAX_PREVIEW_LINES);
+  const plainFallback = exceedsRichPreviewLimit(totalLines ?? lines.length, sizeBytes);
   const lang: LanguageId = plainFallback ? "plain" : detectLanguage(relPath);
   const lineStates = plainFallback ? new Uint8Array(lines.length) : computeLineStates(lines, lang);
   const gutterDigits = String(Math.max(1, lines.length)).length;
-  return { lines, lineStates, lang, gutterDigits, plainFallback };
+  return { lines, lineStates, lang, gutterDigits, plainFallback, ...(totalLines !== undefined ? { totalLines } : {}) };
 }

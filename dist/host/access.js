@@ -19,27 +19,56 @@ function capped(value, fallback, max, field) {
         throw new ApiError(ERRORS.invalid, { field });
     return Math.min(value, max);
 }
-/** 流式列出一层目录，截断后稳定排序。 */
+/** 一批同时 lstat 多少个条目 */
+const STAT_BATCH = 32;
+/**
+ * 流式列出一层目录，截断后稳定排序。
+ * 目录和链接看 opendir 给的类型就够，只有普通文件要大小和时间（类型不明的也要问一次）：分批同时 lstat。
+ * 列的途中条目被删了（正在构建、装依赖、agent 在写临时文件）就跳过它，不让整层报「找不到」。
+ */
 export async function list(rootReal, rel, opts) {
     const limit = capped(opts?.limit, 5000, 20000, "limit");
+    const statEntry = opts?.lstat ?? lstat;
     const target = await resolveInside(rootReal, rel);
     try {
         if (!(await fsStat(target)).isDirectory())
             throw new ApiError(ERRORS.workspaceNotFile, { path: rel });
-        const entries = [];
+        const found = [];
         let truncated = false;
         for await (const entry of await opendir(target)) {
-            if (entries.length === limit) {
+            if (found.length === limit) {
                 truncated = true;
                 break;
             }
-            const s = await lstat(path.join(target, entry.name));
+            found.push(entry);
+        }
+        const describe = async (entry) => {
+            if (entry.isDirectory())
+                return { name: entry.name, kind: "dir" };
+            if (entry.isSymbolicLink())
+                return { name: entry.name, kind: "symlink" };
+            let s;
+            try {
+                s = await statEntry(path.join(target, entry.name));
+            }
+            catch (error) {
+                if (error?.code === "ENOENT")
+                    return undefined;
+                throw error;
+            }
             const k = kind(s);
-            entries.push({
+            return {
                 name: entry.name,
                 kind: k,
                 ...(k === "file" ? { size: s.size, mtimeMs: s.mtimeMs } : {}),
-            });
+            };
+        };
+        const entries = [];
+        for (let i = 0; i < found.length; i += STAT_BATCH) {
+            const batch = await Promise.all(found.slice(i, i + STAT_BATCH).map(describe));
+            for (const entry of batch)
+                if (entry)
+                    entries.push(entry);
         }
         entries.sort((a, b) => (a.kind === "dir" ? 0 : 1) - (b.kind === "dir" ? 0 : 1) ||
             (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -73,7 +102,8 @@ export async function read(rootReal, rel, opts) {
     signal?.throwIfAborted();
     const target = await resolveInside(rootReal, rel);
     try {
-        const file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
+        // 路径已经解析成真实路径；解析之后最后一段被换成链接的，不跟过去（content.ts 同）
+        const file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
         const abort = () => {
             void file.close().catch(() => {
                 /* finally 再等关闭，取消本身优先。 */

@@ -4,8 +4,10 @@ import {
   clampPopoverLeft,
   classifyTreeItemIcon,
   filterSiblingEntries,
+  MAX_PREVIEW_LINES,
   parseCsv,
   prepareTextPreview,
+  textPreviewBanner,
 } from "./files-state.ts";
 
 describe("files-state 纯逻辑", () => {
@@ -58,5 +60,25 @@ describe("files-state 纯逻辑", () => {
     assert.deepEqual(parsed.rows, [["a,b", 'say "hi"'], ["c", "d"]]);
     assert.equal(parsed.totalRows, 3);
     assert.equal(parsed.truncated, true);
+  });
+
+  it("textPreviewBanner：编码、没读全、关了高亮几条都成立就都说，都没有回 null", () => {
+    assert.equal(textPreviewBanner({ truncated: false, size: 10 }), null);
+    assert.match(textPreviewBanner({ truncated: false, size: 10, encoding: "gb18030" }) ?? "", /GB18030/);
+    assert.match(textPreviewBanner({ truncated: false, size: 10, encoding: "unknown" }) ?? "", /乱码/);
+    const both = textPreviewBanner({ truncated: true, size: 3 * 1024 * 1024, plainFallback: true }) ?? "";
+    // 以前两条同时成立只说「已退回纯文本」，主人不知道文件没读全
+    assert.match(both, /共 3\.00 MB.*只显示了开头一段/);
+    assert.match(both, /已关闭语法高亮/);
+  });
+
+  it("prepareTextPreview：行数超过虚拟列表画得出的上限时截掉并记下原本多少行", () => {
+    const small = prepareTextPreview("a.txt", "x\ny");
+    assert.equal(small.totalLines, undefined);
+    const huge = prepareTextPreview("a.log", "\n".repeat(MAX_PREVIEW_LINES + 10));
+    assert.equal(huge.lines.length, MAX_PREVIEW_LINES);
+    assert.equal(huge.totalLines, MAX_PREVIEW_LINES + 11);
+    assert.equal(huge.lineStates.length, MAX_PREVIEW_LINES);
+    assert.match(textPreviewBanner({ truncated: false, size: 1, ...huge }) ?? "", /只显示前 1,500,000 行/);
   });
 });

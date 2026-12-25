@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { list, read, stat } from "./access.ts";
@@ -99,4 +100,37 @@ test("读取：中止保留 signal.reason，默认中止为 AbortError", async (
   const task = read(f.root, "file", { signal: pending.signal });
   pending.abort(reason);
   await assert.rejects(task, (e) => e === reason);
+});
+
+test("列目录：途中被删掉的条目跳过，不让整层报找不到；目录和链接不用再 lstat", async (t) => {
+  const f = fixture(t);
+  f.write("keep.txt", "k");
+  f.write("gone.tmp", "g");
+  mkdirSync(path.join(f.root, "dir"));
+  symlinkSync(path.join(f.root, "keep.txt"), path.join(f.root, "link"));
+  const asked: string[] = [];
+  // 假装 gone.tmp 在 opendir 之后、lstat 之前被删了
+  const flaky: typeof lstat = (async (p: string) => {
+    asked.push(path.basename(p));
+    if (path.basename(p) === "gone.tmp") throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    return lstat(p);
+  }) as typeof lstat;
+  const listing = await list(f.root, "", { lstat: flaky });
+  assert.deepEqual(listing.entries.map((e) => [e.name, e.kind]), [["dir", "dir"], ["keep.txt", "file"], ["link", "symlink"]]);
+  assert.deepEqual(asked.sort(), ["gone.tmp", "keep.txt"]);
+  // 别的错误不吞
+  const broken: typeof lstat = (async () => { throw Object.assign(new Error("io"), { code: "EIO" }); }) as typeof lstat;
+  await assert.rejects(list(f.root, "", { lstat: broken }), apiCode(50000));
+});
+test("列目录：没有权限读的目录说没有权限，不是「操作失败请重试」", { skip: process.getuid?.() === 0 }, async (t) => {
+  const f = fixture(t);
+  const locked = path.join(f.root, "locked");
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  try {
+    await assert.rejects(list(f.root, "locked"), apiCode(40301));
+  } finally {
+    // 还回去，不然临时目录删不掉
+    chmodSync(locked, 0o755);
+  }
 });

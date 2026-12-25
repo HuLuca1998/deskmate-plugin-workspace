@@ -36,7 +36,8 @@ export type WorkspaceStat = { path: string } & (
 
 export type WorkspaceText =
   | { binary: true; size: number }
-  | { binary: false; size: number; text: string; truncated: boolean };
+  /** encoding 只在文件不是 UTF-8 时有：gb18030 是按它解出来的，unknown 是认不出、硬按 UTF-8 解的（可能是乱码） */
+  | { binary: false; size: number; text: string; truncated: boolean; encoding?: "gb18030" | "unknown" };
 
 export interface WorkspaceInvalidation {
   project: string;

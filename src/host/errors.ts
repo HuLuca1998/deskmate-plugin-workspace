@@ -9,6 +9,8 @@ export const ERRORS = {
   notFound: { code: 40400, key: "err.route.notFound" },
   tooLarge: { code: 41300, key: "err.request.tooLarge" },
   workspaceBadPath: { code: 40005, key: "err.workspace.badPath" },
+  /** 没有权限读（权限 000、macOS 没给「完全磁盘访问」的目录）：重试也没用，要和「出错了」分开说 */
+  workspaceDenied: { code: 40301, key: "err.workspace.denied" },
   workspaceNotFile: { code: 42204, key: "err.workspace.notFile" },
   workspaceNotFound: { code: 40408, key: "err.workspace.notFound" },
 } as const;

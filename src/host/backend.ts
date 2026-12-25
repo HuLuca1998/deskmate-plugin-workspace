@@ -3,6 +3,7 @@ import type { CommandContext } from "../sdk/deskmate.ts";
 import * as access from "./access.ts";
 import { ChangeChecker } from "./changes.ts";
 import { readContent } from "./content.ts";
+import { decodeText } from "./decode.ts";
 import { ApiError, ERRORS } from "./errors.ts";
 import { GitReader, repoView, type RepoInfo } from "./git.ts";
 import { GitWriter } from "./git-write.ts";
@@ -116,9 +117,9 @@ export function workspaceCommands(): Record<string, WorkspaceCommand> {
       maxBytes: integer(r.maxBytes, "maxBytes", 8 * 1024 ** 2),
       signal: ctx.signal,
     });
-    return result.binary
-      ? { binary: true, size: result.size }
-      : { binary: false, size: result.size, text: result.bytes.toString("utf8"), truncated: result.truncated };
+    if (result.binary) return { binary: true, size: result.size };
+    // 不是 UTF-8 的（GBK 老文件）带上 encoding，页面在横幅里说明；是 UTF-8 的不带这个字段
+    return { binary: false, size: result.size, ...decodeText(result.bytes, result.truncated), truncated: result.truncated };
   });
   files("content", (dir, r) => readContent(dir, text(r.path, "path")));
   files("openDefault", (dir, r) => openWithDefault(dir, text(r.path, "path")));

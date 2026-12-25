@@ -15,7 +15,10 @@ export function relativePath(rel) {
     }
     return normalized;
 }
-/** 文件系统失败统一转成宿主错误码。 */
+/**
+ * 文件系统失败统一转成错误码。不在、没权限、路径本身不成立（链接成环、名字太长）各有各的说法，
+ * 别的才算「出错了」——主人看到「请稍后重试」时，重试得是有用的。
+ */
 export function fileError(error, rel) {
     if (error instanceof ApiError)
         return error;
@@ -24,7 +27,11 @@ export function fileError(error, rel) {
         : undefined;
     return new ApiError(code === "ENOENT" || code === "ENOTDIR"
         ? ERRORS.workspaceNotFound
-        : ERRORS.internal, { path: rel });
+        : code === "EACCES" || code === "EPERM"
+            ? ERRORS.workspaceDenied
+            : code === "ELOOP" || code === "ENAMETOOLONG"
+                ? ERRORS.workspaceBadPath
+                : ERRORS.internal, { path: rel });
 }
 /** 项目根只解析一次，由调用方缓存。 */
 export async function realRoot(root) {

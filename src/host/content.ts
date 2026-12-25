@@ -20,7 +20,8 @@ export async function readContent(root: string, rel: string) {
   try {
     const stat = await file.stat();
     if (!stat.isFile()) throw new ApiError(ERRORS.workspaceNotFile, { path: rel });
-    if (stat.size > CONTENT_MAX + 1 + 1) throw new ApiError(ERRORS.tooLarge);
+    // 超过上限的不读：以前多放了两个字节，刚超一点的文件要先读完 4 MiB 才被拒
+    if (stat.size > CONTENT_MAX) throw new ApiError(ERRORS.tooLarge);
     const bytes = Buffer.allocUnsafe(stat.size + 1);
     let total = 0;
     while (total < bytes.length) {

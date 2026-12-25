@@ -102,7 +102,11 @@ describe("format 与 settings 工具函数", () => {
   });
 
   it("formatApiError 把错误码与 err.xxx 词条键映射成自然中文", () => {
-    assert.equal(formatApiError({ message: "err.git.timeout" }), "Git 响应超时，仓库可能较大，请稍后重试。");
+    assert.match(formatApiError({ message: "err.git.timeout" }), /没有在限定时间内完成/);
+    // 没权限、项目没了：各有各的说法，不落到「操作失败，请稍后重试」
+    assert.equal(formatApiError({ code: 40301, message: "err.workspace.denied" }), "没有权限读取这个文件或目录。");
+    assert.equal(formatApiError({ message: "err.workspace.denied" }), "没有权限读取这个文件或目录。");
+    assert.match(formatApiError({ code: 40404, message: "err.chat.projectNotFound" }), /项目已经不在/);
     assert.equal(
       formatApiError({ code: 50211, message: "err.git.failed", params: { detail: "bad revision" } }),
       "Git 命令执行失败，请检查仓库状态后重试。（bad revision）",

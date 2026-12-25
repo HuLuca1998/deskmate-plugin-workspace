@@ -4,7 +4,7 @@
  * - 空态展示一句话 + 本对话最近碰过的文件列表（无记录时只留一句话）；
  * - 切换内容与改动时不闪白、不跳动，定位行居中偏上并柔闪一次。
  */
-import { prepareTextPreview } from "../core/files-state.js";
+import { prepareTextPreview, textPreviewBanner } from "../core/files-state.js";
 import { baseName, fileExt, formatApiError, formatBytes, isPreviewImage, parentDir } from "../core/format.js";
 import { sectionLabel } from "../core/git-view.js";
 import { languageDisplayName, tokenizeLine } from "../core/highlight.js";
@@ -36,7 +36,7 @@ async function readTextOrInfo(io, previewer, map) {
             return { status: "aborted" };
         if (res.binary)
             return { status: "info", path: io.path, data: { reason: "binary", path: io.path, size: res.size, ...(await readStatMeta(io)) } };
-        return { status: "ok", previewer, path: io.path, data: map(res.text, res.size, res.truncated) };
+        return { status: "ok", previewer, path: io.path, data: map(res.text, res.size, res.truncated, res.encoding) };
     }
     catch (err) {
         if (io.signal?.aborted)
@@ -80,8 +80,7 @@ function mountTextPreview(host, data, opts) {
         scroller = null;
     };
     const draw = (o, forceRebuild) => {
-        o.setBanner(data.plainFallback ? "文件超过 2 MiB 或 5 万行，已退回虚拟纯文本以保持流畅。"
-            : data.truncated ? `文件较大（${formatBytes(data.size)}），仅展示前段内容。` : null);
+        o.setBanner(textPreviewBanner(data));
         if (data.isMarkdown && !data.plainFallback && o.mode === "rendered") {
             disposeBody();
             const box = el("div", o.animateSwap ? "md-scroll is-swap" : "md-scroll");
@@ -255,10 +254,10 @@ const imagePreviewer = {
 };
 const csvPreviewer = {
     id: "csv", match: (p) => /\.(csv|tsv)$/i.test(p), icon: "file-code", label: (p) => (fileExt(p) === ".tsv" ? "TSV 表格" : "CSV 表格"),
-    load: (io) => readTextOrInfo(io, csvPreviewer, (text, size, truncated) => ({ text, size, truncated })),
+    load: (io) => readTextOrInfo(io, csvPreviewer, (text, size, truncated, encoding) => ({ text, size, truncated, encoding })),
     mount: (host, data, opts) => {
         let disposed = false;
-        opts.setBanner(data.truncated ? `文件较大（${formatBytes(data.size)}），仅展示前段内容。` : null);
+        opts.setBanner(textPreviewBanner(data));
         host.replaceChildren(buildStateView({ iconName: "file-code", title: "正在解析表格…", loading: true }));
         void import("./preview-csv.js").then(({ mountCsvTable }) => {
             if (disposed)
@@ -273,12 +272,12 @@ const csvPreviewer = {
 };
 const markdownPreviewer = {
     id: "markdown", match: isMarkdownFile, icon: "book-open", label: () => "Markdown", modes: ["rendered", "source"],
-    load: (io) => readTextOrInfo(io, markdownPreviewer, (rawText, size, truncated) => ({ rawText, ...prepareTextPreview(io.path, rawText, size), size, truncated, isMarkdown: true })),
+    load: (io) => readTextOrInfo(io, markdownPreviewer, (rawText, size, truncated, encoding) => ({ rawText, ...prepareTextPreview(io.path, rawText, size), size, truncated, encoding, isMarkdown: true })),
     mount: mountTextPreview,
 };
 const codePreviewer = {
     id: "code", match: () => true, icon: "file-code", label: languageDisplayName,
-    load: (io) => readTextOrInfo(io, codePreviewer, (rawText, size, truncated) => ({ rawText, ...prepareTextPreview(io.path, rawText, size), size, truncated, isMarkdown: false })),
+    load: (io) => readTextOrInfo(io, codePreviewer, (rawText, size, truncated, encoding) => ({ rawText, ...prepareTextPreview(io.path, rawText, size), size, truncated, encoding, isMarkdown: false })),
     mount: mountTextPreview,
 };
 const PREVIEWERS = [imagePreviewer, csvPreviewer, markdownPreviewer, codePreviewer];

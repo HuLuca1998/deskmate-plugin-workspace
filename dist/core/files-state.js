@@ -1,7 +1,30 @@
-import { isPreviewImage } from "./format.js";
+import { formatBytes, isPreviewImage } from "./format.js";
 import { computeLineStates, detectLanguage } from "./highlight.js";
 import { exceedsRichPreviewLimit } from "./markdown.js";
 export const SIBLING_MENU_LIMIT = 120;
+/**
+ * 预览最多画多少行。虚拟列表的总高度 = 行数 × 行高，浏览器单个元素的高度有上限（Chrome 约 3355 万像素），
+ * 20px 行高到 167 万行就滚不到后面了，而且没有任何提示：超过的截掉并在横幅里说。
+ */
+export const MAX_PREVIEW_LINES = 1_500_000;
+/**
+ * 文本预览顶上的那条说明：是不是按别的编码解的、是不是没读全、是不是行数太多只画了一部分、为什么没高亮。
+ * 几条都成立就都说（以前只说一条，文件没读全时主人不知道）；都没有回 null。
+ */
+export function textPreviewBanner(o) {
+    const parts = [];
+    if (o.encoding === "gb18030")
+        parts.push("这个文件不是 UTF-8 编码，按 GB18030 显示。");
+    else if (o.encoding === "unknown")
+        parts.push("这个文件不是 UTF-8 编码，认不出是哪一种，下面可能有乱码。");
+    if (o.truncated)
+        parts.push(`文件较大（共 ${formatBytes(o.size)}），只显示了开头一段。`);
+    if (o.totalLines !== undefined)
+        parts.push(`行数太多（共 ${o.totalLines.toLocaleString("en-US")} 行），只显示前 ${MAX_PREVIEW_LINES.toLocaleString("en-US")} 行。`);
+    if (o.plainFallback)
+        parts.push("文件超过 2 MiB 或 5 万行，已关闭语法高亮。");
+    return parts.length ? parts.join(" ") : null;
+}
 /** 计算弹层的水平左坐标，保证不超出视口左右边界。 */
 export function clampPopoverLeft(anchorLeft, viewportWidth, popoverWidth = 220, margin = 8) {
     return Math.max(margin, Math.min(viewportWidth - popoverWidth - margin, anchorLeft));
@@ -79,10 +102,13 @@ export function parseCsv(text, delimiter = ",", maxRows = CSV_MAX_ROWS) {
 }
 /** 统一文本换行符并预扫描跨行块注释状态与行号位数；超 2 MiB 或 5 万行退回虚拟纯文本。 */
 export function prepareTextPreview(relPath, text, sizeBytes) {
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
-    const plainFallback = exceedsRichPreviewLimit(lines.length, sizeBytes);
+    let lines = text.replace(/\r\n/g, "\n").split("\n");
+    const totalLines = lines.length > MAX_PREVIEW_LINES ? lines.length : undefined;
+    if (totalLines !== undefined)
+        lines = lines.slice(0, MAX_PREVIEW_LINES);
+    const plainFallback = exceedsRichPreviewLimit(totalLines ?? lines.length, sizeBytes);
     const lang = plainFallback ? "plain" : detectLanguage(relPath);
     const lineStates = plainFallback ? new Uint8Array(lines.length) : computeLineStates(lines, lang);
     const gutterDigits = String(Math.max(1, lines.length)).length;
-    return { lines, lineStates, lang, gutterDigits, plainFallback };
+    return { lines, lineStates, lang, gutterDigits, plainFallback, ...(totalLines !== undefined ? { totalLines } : {}) };
 }

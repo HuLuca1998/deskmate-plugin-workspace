@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { realRoot, relativePath, resolveInside } from "./paths.ts";
+import { ERRORS } from "./errors.ts";
+import { fileError, realRoot, relativePath, resolveInside } from "./paths.ts";
 import { apiCode, fixture } from "../../test/workspace-fixture.ts";
 
 test("路径：拒绝越界、绝对路径、空字节、超长和非字符串", async (t) => {
@@ -52,4 +53,15 @@ test("路径：双点开头的名字允许，只有完整父目录段拒绝", ()
   for (const rel of ["..", "a/../..", "../x"]) {
     assert.throws(() => relativePath(rel), apiCode(40005));
   }
+});
+
+test("文件系统错误各有各的说法：不在、没权限、路径不成立，别的才算出错", () => {
+  const def = (code: string) => fileError(Object.assign(new Error(code), { code }), "x").def;
+  assert.equal(def("ENOENT"), ERRORS.workspaceNotFound);
+  assert.equal(def("ENOTDIR"), ERRORS.workspaceNotFound);
+  assert.equal(def("EACCES"), ERRORS.workspaceDenied);
+  assert.equal(def("EPERM"), ERRORS.workspaceDenied);
+  assert.equal(def("ELOOP"), ERRORS.workspaceBadPath);
+  assert.equal(def("ENAMETOOLONG"), ERRORS.workspaceBadPath);
+  assert.equal(def("EIO"), ERRORS.internal);
 });
