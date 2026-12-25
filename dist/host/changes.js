@@ -112,7 +112,8 @@ function interest(value, field) {
     return value.map((v) => {
         if (typeof v !== "string")
             throw new ApiError(ERRORS.invalid, { field });
-        // 只认项目里的相对路径；不跟符号链接（lstat），盯不到项目外面去
+        // 只认项目里的相对路径（不许 ..、绝对路径）。lstat 不跟最后一段的链接；路径中间有指到项目外面的链接目录时
+        // 会跟过去，拿到的只是那个路径在不在、大小和时间拼成的签名，而且只回给自己的页面
         relativePath(v);
         return v;
     });

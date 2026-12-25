@@ -122,6 +122,13 @@ describe("git-actions 右键菜单与写操作反馈文案", () => {
     assert.equal(unsafe.tone, "danger");
     assert.match(unsafe.text, /core\.sshCommand/);
     assert.match(unsafe.text, /\.git\/config/);
+    // 同一个错误码的另外两种情形：不说成「可能执行外部程序」
+    const urls = formatGitWriteError("main", { code: 42206, params: { key: "remote.origin.pushurl", reason: "pushUrls" } });
+    assert.match(urls.text, /推送地址不是恰好一个/);
+    assert.doesNotMatch(urls.text, /外部程序/);
+    const big = formatGitWriteError("main", { code: 42206, params: { key: "config --local", reason: "configTooLarge" } });
+    assert.match(big.text, /读不全/);
+    assert.doesNotMatch(big.text, /外部程序/);
 
     const batch = formatBatchUpdateSummary([
       formatUpdateResult("main", { status: "updated", from: "1111111", to: "2222222" }),

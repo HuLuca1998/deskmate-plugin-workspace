@@ -229,7 +229,7 @@ export class GitWriter {
         const urls = (await this.run(r, ["remote", "get-url", "--push", "--all", "--", remote]))
             .toString().trimEnd().split("\n");
         if (urls.length !== 1 || !urls[0])
-            throw new ApiError(ERRORS.gitUnsafeConfig, { key: `remote.${remote}.pushurl` });
+            throw new ApiError(ERRORS.gitUnsafeConfig, { key: `remote.${remote}.pushurl`, reason: "pushUrls" });
         return urls[0];
     }
     async remoteHead(r, url, branch) {
@@ -276,7 +276,7 @@ export class GitWriter {
             catch (error) {
                 // 配置大到读不全：没读到的那一段里可能就有能执行程序的项，不放行
                 if (error instanceof ApiError && error.def === ERRORS.tooLarge)
-                    throw new ApiError(ERRORS.gitUnsafeConfig, { key: `config ${scope}` });
+                    throw new ApiError(ERRORS.gitUnsafeConfig, { key: `config ${scope}`, reason: "configTooLarge" });
                 // 没开分工作树配置时 --worktree 读不了：--local 已经读全了
                 if (scope === "--worktree")
                     continue;

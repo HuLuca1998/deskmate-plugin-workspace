@@ -110,6 +110,13 @@ export function formatGitWriteError(branch, err) {
         const e = err;
         if (e.code === 42206 || e.message === "err.git.unsafeConfig") {
             const key = typeof e.params?.key === "string" && e.params.key.trim() ? e.params.key.trim() : "未知配置项";
+            // 同一个错误码还有两种情形，说成「可能执行外部程序」不对
+            if (e.params?.reason === "pushUrls") {
+                return { tone: "danger", text: `${branch}：这个远端的推送地址不是恰好一个（${key}），没法照一份预览推，已拒绝` };
+            }
+            if (e.params?.reason === "configTooLarge") {
+                return { tone: "danger", text: `${branch}：仓库配置太大、读不全，没法确认里面没有会执行程序的项，已拒绝` };
+            }
             return {
                 tone: "danger",
                 text: `${branch}：仓库配置「${key}」可能执行外部程序，已拒绝。请检查 .git/config 移除该项后再试`,

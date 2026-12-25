@@ -216,13 +216,13 @@ export class FileTreeView {
         }
         this.flashedPath = relPath;
         this.vlist.patchMounted((node, row) => node.classList.toggle("is-follow-flash", row.path === relPath));
-        if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-            this.flashTimer = setTimeout(() => {
-                this.flashTimer = null;
-                this.flashedPath = null;
-                this.vlist.patchMounted((node) => node.classList.remove("is-follow-flash"));
-            }, 620);
-        }
+        // 系统开了「减少动态效果」时那层底色不会自己淡出：照样到点撤掉（多留一会儿，够看见），不然一直挂在那一行上
+        const reduced = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+        this.flashTimer = setTimeout(() => {
+            this.flashTimer = null;
+            this.flashedPath = null;
+            this.vlist.patchMounted((node) => node.classList.remove("is-follow-flash"));
+        }, reduced ? 1500 : 620);
     }
     clearFilter(notify) {
         if (this.filterTimer !== null) {

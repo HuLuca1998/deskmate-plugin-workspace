@@ -43,6 +43,9 @@ export class VirtualList {
         this.spacer.className = "vlist-spacer";
         this.viewport = document.createElement("div");
         this.viewport.className = "vlist-viewport";
+        // 两层包裹只是为了排版：容器是 tree / listbox 时，读屏软件要直接看到里面的行
+        this.spacer.setAttribute("role", "presentation");
+        this.viewport.setAttribute("role", "presentation");
         this.spacer.appendChild(this.viewport);
         this.container.replaceChildren(this.spacer);
         this.onScroll = () => this.scheduleRender(false);
