@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -57,4 +57,43 @@ test("项目、仓库、分支对不上，过期了，编号不像样：都不�
 test("已经和远端一样：不出计划", async (t) => {
   const out = await new PushPlans(cacheDir(t)).preview(project, "/repo", { ...plan, aheadTotal: 0, ahead: [] });
   assert.deepEqual(out, { status: "upToDate" });
+});
+
+test("同时来的两次确认只有一个取得到计划（连点、两个窗口），不会推两遍", async (t) => {
+  const dir = cacheDir(t);
+  for (let round = 0; round < 20; round++) {
+    const out = await new PushPlans(dir).preview(project, "/repo", plan);
+    assert.equal(out.status, "preview");
+    if (out.status !== "preview") return;
+    const got = await Promise.all(
+      Array.from({ length: 4 }, () => new PushPlans(dir).take(out.preview.requestId, "p", "/repo", "main")),
+    );
+    assert.equal(got.filter(Boolean).length, 1, `第 ${round} 轮`);
+  }
+  assert.deepEqual(readdirSync(path.join(dir, "push-plans")), [], "取过的不留文件");
+});
+
+test("存盘的计划缺项、类型不对（旧版本写的、被截断的）：不给", async (t) => {
+  const dir = cacheDir(t);
+  const out = await new PushPlans(dir).preview(project, "/repo", plan);
+  assert.equal(out.status, "preview");
+  if (out.status !== "preview") return;
+  const file = path.join(dir, "push-plans", `${out.preview.requestId}.json`);
+  const good = JSON.parse(readFileSync(file, "utf8")) as { plan: Record<string, unknown> };
+  const broken: Record<string, unknown>[] = [
+    { ...good.plan, remote: undefined },
+    { ...good.plan, remoteBranch: 7 },
+    { ...good.plan, localOid: null },
+    { ...good.plan, remoteOid: 0 },
+    { ...good.plan, tracked: "yes" },
+  ];
+  for (const bad of broken) {
+    writeFileSync(file, JSON.stringify({ ...good, plan: bad }));
+    assert.equal(await new PushPlans(dir).take(out.preview.requestId, "p", "/repo", "main"), undefined, JSON.stringify(bad));
+  }
+  // 完整的照给；预览用的提交、文件列表不带回来
+  writeFileSync(file, JSON.stringify(good));
+  const taken = await new PushPlans(dir).take(out.preview.requestId, "p", "/repo", "main");
+  assert.equal(taken?.localOid, plan.localOid);
+  assert.deepEqual([taken?.ahead, taken?.files], [[], []]);
 });

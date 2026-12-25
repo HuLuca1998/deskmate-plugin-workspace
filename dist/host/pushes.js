@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PUSH_TIMEOUT_MS } from "../sdk/deskmate.js";
 import { pushUrlDigest } from "./git-write.js";
@@ -9,6 +9,30 @@ import { pushUrlDigest } from "./git-write.js";
  * 推送地址可能带着令牌，不落盘：只存它的摘要，确认时拿现读的地址比。
  */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * 存盘读回来的计划当 unknown 逐项看（缓存目录里的文件可能是旧版本写的、被截断的）：推送要用的每一项类型都对才算数。
+ * 预览用的提交、文件列表确认时用不着，不带回去。
+ */
+function readStored(raw) {
+    if (!raw || typeof raw !== "object")
+        return undefined;
+    const s = raw;
+    const p = s.plan;
+    if (typeof s.project !== "string" || typeof s.repo !== "string" || typeof s.expires !== "number" || !p || typeof p !== "object")
+        return undefined;
+    const { branch, remote, remoteBranch, pushUrl, tracked, localOid, remoteOid, aheadTotal, behind, filesTotal } = p;
+    const count = (n) => typeof n === "number" && Number.isFinite(n);
+    if (typeof branch !== "string" || typeof remote !== "string" || typeof remoteBranch !== "string" ||
+        typeof pushUrl !== "string" || typeof tracked !== "boolean" || typeof localOid !== "string" ||
+        !(remoteOid === null || typeof remoteOid === "string") || !count(aheadTotal) || !count(behind) || !count(filesTotal))
+        return undefined;
+    return {
+        project: s.project,
+        repo: s.repo,
+        expires: s.expires,
+        plan: { branch, remote, remoteBranch, pushUrl, tracked, localOid, remoteOid, ahead: [], aheadTotal, behind, files: [], filesTotal },
+    };
+}
 export class PushPlans {
     dir;
     now;
@@ -43,21 +67,35 @@ export class PushPlans {
             },
         };
     }
-    /** 取出并作废：编号、项目、仓库、分支都对得上、没过期才给 */
+    /**
+     * 取出并作废：编号、项目、仓库、分支都对得上、没过期才给。
+     * 先把文件改名再读——改名是原子的，同时来的两次确认（连点、两个窗口）只有一个抢得到；
+     * 以前先读后删，两次都读得到，同一个计划会被推两遍。
+     */
     async take(requestId, project, repo, branch) {
         const file = this.file(requestId);
         if (!file)
             return undefined;
-        let stored;
+        const mine = `${file}.${randomUUID()}.taken`;
         try {
-            stored = JSON.parse(await readFile(file, "utf8"));
+            await rename(file, mine);
         }
         catch {
+            // 没有这个计划，或者别的确认刚拿走
             return undefined;
         }
-        await rm(file, { force: true });
-        if (!stored || typeof stored !== "object" || stored.project !== project || stored.repo !== repo ||
-            !(stored.expires > this.now()) || !stored.plan || stored.plan.branch !== branch)
+        let raw;
+        try {
+            raw = JSON.parse(await readFile(mine, "utf8"));
+        }
+        catch {
+            raw = undefined;
+        }
+        finally {
+            await rm(mine, { force: true });
+        }
+        const stored = readStored(raw);
+        if (!stored || stored.project !== project || stored.repo !== repo || !(stored.expires > this.now()) || stored.plan.branch !== branch)
             return undefined;
         return stored.plan;
     }
