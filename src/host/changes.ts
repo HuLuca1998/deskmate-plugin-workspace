@@ -23,6 +23,14 @@ const MAX_STATUS_FILES = 300;
 /** status 花了多少，就隔它的多少倍再跑：20 毫秒的每次都跑，1 秒的隔 30 秒 */
 export const STATUS_FACTOR = 30;
 export const STATUS_MAX_GAP_MS = 60_000;
+/**
+ * 盯着的文件、目录或 git 元数据变了，status 多半也变了，不等满上面的间隔。但也不能每次都跑：
+ * 预览里开着一个一直在写的文件（日志、agent 正在生成的大文件）、展开着一个不停增删的目录时，
+ * status 要 1 秒的仓库会变成每 1.5 秒跑一次，一直占着一个核。
+ * 便宜的（不到 HURRY_FREE_MS）照旧马上跑；贵的隔它耗时的 HURRY_FACTOR 倍，欠着的那一次记在 token 里，到点补上。
+ */
+export const HURRY_FREE_MS = 500;
+export const HURRY_FACTOR = 3;
 /** 项目是不是仓库、.git 在哪：缓存这么久，免得每次都起一个 git rev-parse */
 const REPO_TTL_MS = 30_000;
 
@@ -42,11 +50,14 @@ interface Token {
   /** 共用的：引用、packed-refs、工作树列表 */
   shared: string;
   status?: StatusMark;
+  /** 该跑 status 而没到点、欠着一次 */
+  owed?: true;
   /** "d:目录" / "f:文件" → 签名 */
   paths: Record<string, string>;
 }
 
 export const statusGap = (ms: number) => Math.min(STATUS_MAX_GAP_MS, ms * STATUS_FACTOR);
+export const hurriedGap = (ms: number) => (ms < HURRY_FREE_MS ? 0 : Math.min(statusGap(ms), ms * HURRY_FACTOR));
 
 const hash = (parts: readonly string[]) => createHash("sha1").update(parts.join("\n")).digest("base64url").slice(0, 16);
 
@@ -60,18 +71,31 @@ async function sig(file: string): Promise<string> {
   }
 }
 
-/** 引用目录：改一个松散引用是写锁文件再改名进来，所在目录的修改时间跟着变，所以只看目录不看文件 */
+/**
+ * 引用目录：改一个松散引用是写锁文件再改名进来，所在目录的修改时间跟着变，所以只看目录不看文件。
+ * 一层一层走，同一层的目录同时问（以前一个一个串着问，按 feat/<人>/<事> 分层的仓库每次轮询要等几千次往返）。
+ */
 async function refDirs(root: string): Promise<string[]> {
   const out: string[] = [];
-  const queue = [root];
-  while (queue.length && out.length < MAX_REF_DIRS) {
-    const dir = queue.shift() as string;
-    out.push(`${path.relative(root, dir)}=${await sig(dir)}`);
-    try {
-      for (const e of await readdir(dir, { withFileTypes: true }))
-        if (e.isDirectory()) queue.push(path.join(dir, e.name));
-    } catch {
-      // 没有 refs（reftable 仓库）、读不了：签名里已经是 "-"
+  let level = [root];
+  while (level.length && out.length < MAX_REF_DIRS) {
+    const seen = await Promise.all(
+      level.slice(0, MAX_REF_DIRS - out.length).map(async (dir) => {
+        const [mark, children] = await Promise.all([
+          sig(dir),
+          // 没有 refs（reftable 仓库）、读不了：签名里已经是 "-"
+          readdir(dir, { withFileTypes: true }).then(
+            (entries) => entries.filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)),
+            () => [] as string[],
+          ),
+        ]);
+        return { line: `${path.relative(root, dir)}=${mark}`, children };
+      }),
+    );
+    level = [];
+    for (const dir of seen) {
+      out.push(dir.line);
+      for (const child of dir.children) level.push(child);
     }
   }
   return out;
@@ -107,7 +131,10 @@ function readToken(raw: unknown, project: string): Token | undefined {
     s && typeof s.digest === "string" && Number.isFinite(s.at) && Number.isFinite(s.ms)
       ? { digest: s.digest, at: s.at as number, ms: s.ms as number }
       : undefined;
-  return { v: 1, project, wt: t.wt, shared: t.shared, ...(status ? { status } : {}), paths: Object.fromEntries(entries) as Record<string, string> };
+  return {
+    v: 1, project, wt: t.wt, shared: t.shared, ...(status ? { status } : {}), ...(t.owed === true ? { owed: true as const } : {}),
+    paths: Object.fromEntries(entries) as Record<string, string>,
+  };
 }
 
 function interest(value: unknown, field: string): string[] {
@@ -124,6 +151,8 @@ function interest(value: unknown, field: string): string[] {
 export interface ChangeCheckerOptions {
   git: GitReader;
   now?: () => number;
+  /** 量 status 花了多久的表（毫秒）；测试换成假的 */
+  perf?: () => number;
 }
 
 export class ChangeChecker {
@@ -158,12 +187,13 @@ export class ChangeChecker {
     const going = this.running.get(r.root);
     if (going) return going;
     const job = (async () => {
-      const start = performance.now();
+      const perf = this.o.perf ?? (() => performance.now());
+      const start = perf();
       try {
         const status = await (signal ? this.o.git.withSignal(signal) : this.o.git).status(r);
         const changed = status.files.filter((f) => f.kind !== "ignored").slice(0, MAX_STATUS_FILES);
         const sigs = await Promise.all(changed.map((f) => sig(path.join(r.root, f.path))));
-        const mark = { digest: hash([JSON.stringify(status), ...sigs]), at: this.now(), ms: Math.round(performance.now() - start) };
+        const mark = { digest: hash([JSON.stringify(status), ...sigs]), at: this.now(), ms: Math.round(perf() - start) };
         this.statuses.set(r.root, { ...mark, ...meta });
         return mark;
       } catch {
@@ -192,18 +222,33 @@ export class ChangeChecker {
     // 盯着的目录、文件变了：git status 多半也变了，不等它的间隔
     const touched = Boolean(prev && keys.some((k) => prev.paths[k] !== undefined && prev.paths[k] !== paths[k]));
     let status: StatusMark | undefined;
+    let owed = false;
     if (repo) {
       const now = this.now();
       const memo = this.statuses.get(root);
       const before = prev?.status;
       const metaSame = (m: { wt: string; shared: string }) => m.wt === meta.wt && m.shared === meta.shared;
-      if (memo && metaSame(memo) && now - memo.at < statusGap(memo.ms) && (!before || memo.at > before.at || (!touched && memo.at === before.at)))
+      // 盯着的东西变了、元数据变了、上次欠着一次：都是「该重查了」
+      const hurry = touched || Boolean(prev && !metaSame(prev)) || prev?.owed === true;
+      // 时钟往回拨了（差值是负的）当成到点，不然要等时钟追上来才会再跑
+      const memoAge = memo ? now - memo.at : -1;
+      if (memo && metaSame(memo) && memoAge >= 0 && memoAge < statusGap(memo.ms) && (!before || memo.at > before.at || (!hurry && memo.at === before.at)))
         status = memo;
-      else if (!before || !prev || !metaSame(prev) || touched || now - before.at >= statusGap(before.ms))
-        status = (await this.runStatus(repo, meta, signal)) ?? before;
-      else status = before;
+      else if (!before || !prev) status = await this.runStatus(repo, meta, signal);
+      else {
+        const age = now - before.at;
+        if (age < 0 || age >= statusGap(before.ms) || (hurry && age >= hurriedGap(before.ms)))
+          status = (await this.runStatus(repo, meta, signal)) ?? before;
+        else {
+          status = before;
+          owed = hurry;
+        }
+      }
     }
-    const token: Token = { v: 1, project, wt: meta.wt, shared: meta.shared, ...(status ? { status: { digest: status.digest, at: status.at, ms: status.ms } } : {}), paths };
+    const token: Token = {
+      v: 1, project, wt: meta.wt, shared: meta.shared,
+      ...(status ? { status: { digest: status.digest, at: status.at, ms: status.ms } } : {}), ...(owed ? { owed: true as const } : {}), paths,
+    };
     if (!prev) return { token, changed: null, ...(raw.token ? { resync: true as const } : {}) };
 
     const invalidatedDirs: string[] = [];
