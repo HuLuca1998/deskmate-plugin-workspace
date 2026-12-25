@@ -139,6 +139,7 @@ export class GitRefTreeView {
       rowHeight: REF_ROW_HEIGHT,
       overscan: 6,
       renderRow: (row) => this.renderRow(row),
+      keyOf: (row) => row.id,
       onClick: (row, _idx, ev) => this.activateRow(row, ev),
     });
 

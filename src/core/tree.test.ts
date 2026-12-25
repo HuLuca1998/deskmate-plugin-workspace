@@ -8,8 +8,7 @@ import {
   computeVirtualWindow,
   FileTreeStore,
   isPathIgnoredByRules,
-  parseGitIgnore,
-} from "./tree.ts";
+  parseGitIgnore, rowToRefocus } from "./tree.ts";
 
 describe("FileTreeStore 懒展开与扁平化", () => {
   it("目录首次展开才要求加载，折叠和二次展开直接复用缓存", () => {
@@ -336,4 +335,20 @@ describe("共用路径前缀树与键盘树导航基元", () => {
     assert.deepEqual(computeTreeKeyAction(rows, 3, "ArrowRight"), { type: "expand", index: 3 });
     assert.deepEqual(computeTreeKeyAction(rows, 2, "Enter"), { type: "activate", index: 2 });
   });
+});
+
+it("数据换了一批后焦点落回哪一行：按 key 找回同一行，找不到留在原位，变短了落到末尾", () => {
+  const key = (r: { path: string }) => r.path;
+  const before = { path: "src" };
+  // 原位就是它（展开自己，下面多出几行）
+  assert.equal(rowToRefocus([{ path: "a" }, { path: "src" }, { path: "src/x" }], 1, before, key), 1);
+  // 上面多了两行，它被挤到后面
+  assert.equal(rowToRefocus([{ path: "new1" }, { path: "new2" }, { path: "a" }, { path: "src" }], 1, before, key), 3);
+  // 它没了：留在原来的位置
+  assert.equal(rowToRefocus([{ path: "a" }, { path: "b" }, { path: "c" }], 1, before, key), 1);
+  // 列表变短：落到最后一行
+  assert.equal(rowToRefocus([{ path: "a" }], 4, before, key), 0);
+  // 没给 keyOf：按位置
+  assert.equal(rowToRefocus([{ path: "new" }, { path: "a" }, { path: "src" }], 1, before), 1);
+  assert.equal(rowToRefocus([], 1, before, key), -1);
 });

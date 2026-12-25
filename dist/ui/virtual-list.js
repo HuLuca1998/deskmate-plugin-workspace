@@ -1,4 +1,4 @@
-import { computeVirtualWindow } from "../core/tree.js";
+import { computeVirtualWindow, rowToRefocus } from "../core/tree.js";
 /**
  * 固定行高虚拟滚动容器（按下标复用 DOM 节点）：
  * - 只增删进出视口的行，保留已有行的文本选区、键盘焦点与 DOM 子树；
@@ -13,6 +13,7 @@ export class VirtualList {
     overscan;
     renderRow;
     onClick;
+    keyOf;
     items = [];
     /** 末尾临时垫的空白：让靠近末尾的一行也能滚到顶上（打开文件夹时用）；滚回去用不着了就撤 */
     tailPad = 0;
@@ -31,6 +32,7 @@ export class VirtualList {
         this.overscan = opts.overscan ?? 4;
         this.renderRow = opts.renderRow;
         this.onClick = opts.onClick;
+        this.keyOf = opts.keyOf;
         this.spacer = document.createElement("div");
         this.spacer.className = "vlist-spacer";
         this.viewport = document.createElement("div");
@@ -127,6 +129,20 @@ export class VirtualList {
             return;
         this.lastStart = win.start;
         this.lastEnd = win.end;
+        // 行是按「下标 + 对象引用」认的，而调用方每次刷新都交新对象：焦点所在的那一行会被拆掉重建，
+        // 焦点落回 body，方向键导航走一步就断（任何一次 git status 广播也会触发）。先记下焦点在哪一行，重建完放回去
+        const active = document.activeElement;
+        let focusedIdx = -1;
+        let focusedItem;
+        if (force && active instanceof HTMLElement && this.viewport.contains(active)) {
+            for (const [idx, node] of this.mounted) {
+                if (!node.contains(active))
+                    continue;
+                focusedIdx = idx;
+                focusedItem = this.mountedItems.get(idx);
+                break;
+            }
+        }
         // 1. 移除离开窗口或数据引用变化的行
         for (const [idx, node] of this.mounted) {
             const out = idx < win.start || idx >= win.end;
@@ -157,6 +173,11 @@ export class VirtualList {
                 this.mountedItems.set(i, item);
                 this.viewport.insertBefore(node, cursor);
             }
+        }
+        // 3. 焦点所在的行被重建了：放回同一行（不滚动；那一行滚出窗口了就算了）
+        if (focusedIdx >= 0 && !this.viewport.contains(document.activeElement)) {
+            const idx = rowToRefocus(this.items, focusedIdx, focusedItem, this.keyOf);
+            this.mounted.get(idx)?.focus({ preventScroll: true });
         }
     }
 }

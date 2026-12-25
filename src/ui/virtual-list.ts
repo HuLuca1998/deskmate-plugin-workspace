@@ -1,4 +1,4 @@
-import { computeVirtualWindow } from "../core/tree.ts";
+import { computeVirtualWindow, rowToRefocus } from "../core/tree.ts";
 
 export interface VirtualListOptions<T> {
   container: HTMLElement;
@@ -6,6 +6,8 @@ export interface VirtualListOptions<T> {
   overscan?: number;
   renderRow: (item: T, index: number) => HTMLElement;
   onClick?: (item: T, index: number, ev: MouseEvent) => void;
+  /** 一行是谁（路径、引用名……）：数据换了一批后靠它把键盘焦点放回同一行。不给就按位置放回 */
+  keyOf?: (item: T) => string | undefined;
 }
 
 /**
@@ -22,6 +24,7 @@ export class VirtualList<T> {
   private readonly overscan: number;
   private readonly renderRow: (item: T, index: number) => HTMLElement;
   private readonly onClick?: (item: T, index: number, ev: MouseEvent) => void;
+  private readonly keyOf?: (item: T) => string | undefined;
 
   private items: readonly T[] = [];
   /** 末尾临时垫的空白：让靠近末尾的一行也能滚到顶上（打开文件夹时用）；滚回去用不着了就撤 */
@@ -42,6 +45,7 @@ export class VirtualList<T> {
     this.overscan = opts.overscan ?? 4;
     this.renderRow = opts.renderRow;
     this.onClick = opts.onClick;
+    this.keyOf = opts.keyOf;
 
     this.spacer = document.createElement("div");
     this.spacer.className = "vlist-spacer";
@@ -151,6 +155,20 @@ export class VirtualList<T> {
     this.lastStart = win.start;
     this.lastEnd = win.end;
 
+    // 行是按「下标 + 对象引用」认的，而调用方每次刷新都交新对象：焦点所在的那一行会被拆掉重建，
+    // 焦点落回 body，方向键导航走一步就断（任何一次 git status 广播也会触发）。先记下焦点在哪一行，重建完放回去
+    const active = document.activeElement;
+    let focusedIdx = -1;
+    let focusedItem: T | undefined;
+    if (force && active instanceof HTMLElement && this.viewport.contains(active)) {
+      for (const [idx, node] of this.mounted) {
+        if (!node.contains(active)) continue;
+        focusedIdx = idx;
+        focusedItem = this.mountedItems.get(idx);
+        break;
+      }
+    }
+
     // 1. 移除离开窗口或数据引用变化的行
     for (const [idx, node] of this.mounted) {
       const out = idx < win.start || idx >= win.end;
@@ -179,6 +197,12 @@ export class VirtualList<T> {
         this.mountedItems.set(i, item);
         this.viewport.insertBefore(node, cursor);
       }
+    }
+
+    // 3. 焦点所在的行被重建了：放回同一行（不滚动；那一行滚出窗口了就算了）
+    if (focusedIdx >= 0 && !this.viewport.contains(document.activeElement)) {
+      const idx = rowToRefocus(this.items, focusedIdx, focusedItem, this.keyOf);
+      this.mounted.get(idx)?.focus({ preventScroll: true });
     }
   }
 }

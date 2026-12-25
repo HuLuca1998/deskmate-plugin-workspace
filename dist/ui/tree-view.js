@@ -110,6 +110,7 @@ export class FileTreeView {
             rowHeight: TREE_ROW_HEIGHT,
             overscan: 6,
             renderRow: (row) => this.renderRow(row),
+            keyOf: (row) => `${row.kind}:${row.path}`,
             onClick: (row) => {
                 if (row.kind === "notice")
                     return;

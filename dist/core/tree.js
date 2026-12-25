@@ -410,3 +410,21 @@ export class FileTreeStore {
     }
     flatten(opts) { return this.flattenSubtree("", 0, opts); }
 }
+/**
+ * 列表数据换了一批之后，键盘焦点该落回哪一行：原来那一行（按 keyOf 认）还在就回它，
+ * 认不出来（没给 keyOf、那一行没了）就留在原来的位置上，列表变短了落到最后一行。空列表回 -1。
+ */
+export function rowToRefocus(items, prevIndex, prevItem, keyOf) {
+    if (items.length === 0)
+        return -1;
+    const key = keyOf && prevItem !== undefined ? keyOf(prevItem) : undefined;
+    if (keyOf && key !== undefined) {
+        const at = items[prevIndex];
+        if (at !== undefined && keyOf(at) === key)
+            return prevIndex;
+        const found = items.findIndex((item) => keyOf(item) === key);
+        if (found >= 0)
+            return found;
+    }
+    return Math.max(0, Math.min(items.length - 1, prevIndex));
+}
