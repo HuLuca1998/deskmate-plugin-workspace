@@ -6,9 +6,11 @@ import {
   isMarkdownFile,
   MD_MAX_BYTES,
   MD_MAX_LINES,
+  MD_MAX_NEST,
   parseInline,
   parseMarkdown,
   resolveMdHref,
+  type MdBlock,
 } from "./markdown.ts";
 
 describe("Markdown 文件识别、限额与相对链接解析", () => {
@@ -120,5 +122,75 @@ describe("Markdown 块级与行内零依赖解析", () => {
     if (strong?.type === "strong") {
       assert.equal(strong.children[0]?.type, "em");
     }
+  });
+});
+
+describe("Markdown：仓库里的文件不可信，怪输入不能卡住、不能抛错、不能变成可执行的链接", () => {
+  const timed = (fn: () => unknown): number => {
+    const start = performance.now();
+    fn();
+    return performance.now() - start;
+  };
+
+  it("几万个没配上对的 *、[、![、反引号：一遍扫完（以前是平方级，120 KB 要 4 秒多）", () => {
+    for (const unit of ["*a ", "[ ", "![", "_a ", "`a ", "**a ", "[x](", "~~a "]) {
+      const ms = timed(() => parseInline(unit.repeat(40000)));
+      assert.ok(ms < 1500, `${JSON.stringify(unit)} × 40000 用了 ${Math.round(ms)} ms`);
+    }
+    // 2 万行、每行一个没闭合的 [ 的大段落
+    const ms = timed(() => parseMarkdown(Array.from({ length: 20000 }, (_, i) => `line ${i} [open`).join("\n")));
+    assert.ok(ms < 1500, `大段落用了 ${Math.round(ms)} ms`);
+  });
+
+  it("# 开头、后面一长串空格再跟一个字；竖线行后面跟一长串空格：不再回溯", () => {
+    const heading = `# a${" ".repeat(20000)}b`;
+    assert.ok(timed(() => parseMarkdown(`${heading}\n${heading}`)) < 1000);
+    assert.ok(timed(() => parseMarkdown(`a | b\n${" ".repeat(50000)}\nc`)) < 1000);
+  });
+
+  it(`套得再深也不抛错：超过 ${MD_MAX_NEST} 层的当普通文字`, () => {
+    const quote = parseMarkdown(`${">".repeat(12000)} deep`);
+    assert.equal(quote[0]?.type, "blockquote");
+    let depth = 0;
+    let block: MdBlock | undefined = quote[0];
+    while (block?.type === "blockquote") {
+      depth++;
+      block = block.blocks[0];
+    }
+    assert.equal(depth, MD_MAX_NEST + 1);
+    const nested = `${"[".repeat(5000)}x${"](y)".repeat(5000)}`;
+    assert.doesNotThrow(() => parseInline(nested));
+    assert.doesNotThrow(() => parseInline(`${"*a ".repeat(3000)}${"b* ".repeat(3000)}`));
+    // 正常深度不受影响
+    const three = parseInline("[**_x_**](a.md)");
+    assert.equal(three[0]?.type, "link");
+  });
+
+  it("标题：结尾的 # 前面有空白才算收尾，「# C#」不丢字；七个 # 不是标题", () => {
+    const text = (md: string) => {
+      const b = parseMarkdown(md)[0];
+      return b?.type === "heading" ? b.inlines.map((n) => ("text" in n ? n.text : "")).join("") : null;
+    };
+    assert.equal(text("# C#"), "C#");
+    assert.equal(text("## 标题 ##"), "标题");
+    assert.equal(text("# a  #  "), "a");
+    assert.equal(text("#"), "");
+    assert.equal(text("####### 七个"), null);
+    assert.equal(text("#没有空格"), null);
+  });
+
+  it("表格：分隔行每列一个 - 就认；一行带竖线的字下面跟一条分割线不是表格", () => {
+    const short = parseMarkdown("| a | b |\n| - | - |\n| 1 | 2 |")[0];
+    assert.equal(short?.type, "table");
+    const aligned = parseMarkdown("|a|b|\n|:-:|--|\n|1|2|")[0];
+    assert.deepEqual(aligned?.type === "table" ? aligned.aligns : null, ["center", null]);
+    assert.deepEqual(parseMarkdown("a | b\n---\nc").map((b) => b.type), ["paragraph", "hr", "paragraph"]);
+    // 带竖线的分隔行列数对不上的照旧宽容
+    assert.equal(parseMarkdown("| a | b | c |\n| --- | --- |")[0]?.type, "table");
+  });
+
+  it("javascript:、data:、file:// 这类地址一律算外链（界面不给点），不当成项目里的文件", () => {
+    for (const href of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd", "blob:https://x/y", "//evil.example/x", "about:blank"])
+      assert.equal(resolveMdHref("docs/a.md", href).kind, "external", href);
   });
 });

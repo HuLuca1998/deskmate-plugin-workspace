@@ -65,13 +65,32 @@ export function resolveMdHref(currentFilePath: string, rawHref: string): Resolve
   return { kind: "internal", path: resolved, ...(line && Number.isInteger(line) && line >= 1 ? { line } : {}) };
 }
 
+/** 引用套引用、列表套列表、链接和强调互相套，最多解析这么多层；再深的当普通文字（一行一万个 > 曾经把栈撑爆） */
+export const MD_MAX_NEST = 32;
+
 const HR_RE = /^\s{0,3}(?:(\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/;
-const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
+const HEADING_START_RE = /^[ \t]{0,3}(#{1,6})(?=[ \t]|$)/;
+const HEADING_CLOSE_RE = /(?:^|[ \t])#+$/;
+
+/**
+ * 标题行：`#` 到 `######` 后面跟空白，结尾可以再跟一串前面有空白的 `#`。
+ * 以前是一条带惰性量词的正则（`(.*?)` 后面跟 `\s*#*\s*$`），「# a」后面一长串空格再跟一个字的行要回溯三次方那么多步，
+ * 2000 个空格就卡 1 秒多；而且「# C#」的标题会丢掉末尾的 #。现在分两步走，都是一遍扫完。
+ */
+function matchHeading(line: string): { level: 1 | 2 | 3 | 4 | 5 | 6; text: string } | null {
+  const m = HEADING_START_RE.exec(line);
+  if (!m) return null;
+  let text = line.slice(m[0].length).trim();
+  const close = HEADING_CLOSE_RE.exec(text);
+  if (close) text = text.slice(0, close.index).trimEnd();
+  return { level: (m[1] ?? "#").length as 1 | 2 | 3 | 4 | 5 | 6, text };
+}
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`~]*)/;
 const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
 const UL_RE = /^(\s*)([-*+])\s+(.*)$/;
 const OL_RE = /^(\s*)(\d+)\.\s+(.*)$/;
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const TABLE_SEP_LINE_RE = /^[|:\- \t]+$/;
+const TABLE_SEP_CELL_RE = /^:?-+:?$/;
 
 function splitTableRow(line: string): string[] {
   let s = line.trim();
@@ -88,18 +107,39 @@ function splitTableRow(line: string): string[] {
   return cells;
 }
 
+/**
+ * 这一行是表头、下一行是分隔行（`|---|:-:|`）就是表格的开头，回分隔行的各列。
+ * 照 GFM：分隔行每列一个 `-` 就够（以前要三个，`| - | - |`、`|:-:|--|` 认不出来）。
+ * 分隔行里一根竖线都没有时（就是一串 `-`），只有表头也是单列才算——不然普通的一行「a | b」下面跟一条分割线
+ * 会被当成表格；带竖线的分隔行列数和表头对不上的照旧宽容（按多的补齐）。
+ */
+function tableSeparatorAt(lines: readonly string[], i: number, end: number): string[] | null {
+  const head = lines[i] ?? "";
+  if (!head.includes("|") || i + 1 >= end) return null;
+  const sep = (lines[i + 1] ?? "").trim();
+  if (!sep.includes("-") || !TABLE_SEP_LINE_RE.test(sep)) return null;
+  const cells = splitTableRow(sep);
+  if (!cells.every((c) => TABLE_SEP_CELL_RE.test(c))) return null;
+  return sep.includes("|") || splitTableRow(head).length === cells.length ? cells : null;
+}
+
 const isBlockStart = (lines: readonly string[], i: number): boolean => {
   const l = lines[i] ?? "";
-  return !l.trim() || HEADING_RE.test(l) || FENCE_RE.test(l) || QUOTE_RE.test(l) || HR_RE.test(l)
-    || UL_RE.test(l) || OL_RE.test(l) || (l.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1] ?? ""));
+  return !l.trim() || matchHeading(l) !== null || FENCE_RE.test(l) || QUOTE_RE.test(l) || HR_RE.test(l)
+    || UL_RE.test(l) || OL_RE.test(l) || tableSeparatorAt(lines, i, lines.length) !== null;
 };
 
 export function parseMarkdown(text: string): MdBlock[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  return parseBlocks(lines, 0, lines.length);
+  return parseBlocks(lines, 0, lines.length, 0);
 }
 
-function parseBlocks(lines: readonly string[], start: number, end: number): MdBlock[] {
+function parseBlocks(lines: readonly string[], start: number, end: number, depth: number): MdBlock[] {
+  // 套得太深：剩下的当一段普通文字，不再往下递归
+  if (depth > MD_MAX_NEST) {
+    const text = lines.slice(start, end).map((l) => l.trim()).filter(Boolean).join(" ");
+    return text ? [{ type: "paragraph", inlines: [{ type: "text", text }] }] : [];
+  }
   const blocks: MdBlock[] = [];
   let i = start;
   while (i < end) {
@@ -117,9 +157,9 @@ function parseBlocks(lines: readonly string[], start: number, end: number): MdBl
       continue;
     }
 
-    const hm = HEADING_RE.exec(line);
+    const hm = matchHeading(line);
     if (hm) {
-      blocks.push({ type: "heading", level: Math.min(6, (hm[1] ?? "#").length) as 1 | 2 | 3 | 4 | 5 | 6, inlines: parseInline(hm[2] ?? "") });
+      blocks.push({ type: "heading", level: hm.level, inlines: inline(hm.text, depth) });
       i++; continue;
     }
 
@@ -132,22 +172,23 @@ function parseBlocks(lines: readonly string[], start: number, end: number): MdBl
         if (!qm) break;
         q.push(qm[1] ?? ""); i++;
       }
-      blocks.push({ type: "blockquote", blocks: parseBlocks(q, 0, q.length) });
+      blocks.push({ type: "blockquote", blocks: parseBlocks(q, 0, q.length, depth + 1) });
       continue;
     }
 
-    if (line.includes("|") && i + 1 < end && TABLE_SEP_RE.test(lines[i + 1] ?? "")) {
+    const sepCells = tableSeparatorAt(lines, i, end);
+    if (sepCells) {
       const hCells = splitTableRow(line);
-      const aligns: MdAlign[] = splitTableRow(lines[i + 1] ?? "").map((c) =>
+      const aligns: MdAlign[] = sepCells.map((c) =>
         c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null,
       );
       const cols = Math.max(hCells.length, aligns.length);
       const pad = <T>(a: T[], v: T) => { const r = a.slice(0, cols); while (r.length < cols) r.push(v); return r; };
       const rows: MdInline[][][] = [];
       for (i += 2; i < end && (lines[i] ?? "").trim() && (lines[i] ?? "").includes("|"); i++) {
-        rows.push(pad(splitTableRow(lines[i] ?? ""), "").map(parseInline));
+        rows.push(pad(splitTableRow(lines[i] ?? ""), "").map((c) => inline(c, depth)));
       }
-      blocks.push({ type: "table", aligns: pad(aligns, null), headers: pad(hCells, "").map(parseInline), rows });
+      blocks.push({ type: "table", aligns: pad(aligns, null), headers: pad(hCells, "").map((c) => inline(c, depth)), rows });
       continue;
     }
 
@@ -177,7 +218,7 @@ function parseBlocks(lines: readonly string[], start: number, end: number): MdBl
           if (ni > indent) { sub.push(next.slice(Math.min(ni, indent + 2))); i++; }
           else break;
         }
-        items.push({ checked, inlines: parseInline(body), children: sub.length ? parseBlocks(sub, 0, sub.length) : [] });
+        items.push({ checked, inlines: inline(body, depth), children: sub.length ? parseBlocks(sub, 0, sub.length, depth + 1) : [] });
       }
       blocks.push({ type: "list", ordered, start: olm ? Number(olm[2] ?? "1") : 1, items });
       continue;
@@ -185,34 +226,89 @@ function parseBlocks(lines: readonly string[], start: number, end: number): MdBl
 
     const p: string[] = [line.trim()];
     for (i++; i < end && !isBlockStart(lines, i); i++) p.push((lines[i] ?? "").trim());
-    blocks.push({ type: "paragraph", inlines: parseInline(p.join(" ")) });
+    blocks.push({ type: "paragraph", inlines: inline(p.join(" "), depth) });
   }
   return blocks;
 }
 
-function findPair(s: string, open: string, close: string, from: number): number {
-  let depth = 0;
-  for (let i = from; i < s.length; i++) {
-    if (s[i] === "\\") { i++; continue; }
-    if (s[i] === open) depth++;
-    else if (s[i] === close && --depth === 0) return i;
+/**
+ * 一段文字里「往后找闭合」的记账。行内解析对每个 `[`、`(`、`*`、`_`、反引号都要往后找配对；
+ * 以前找不到就一直扫到段落末尾，而一段里可以有几万个没配上对的（通配符 `*.ts *.js`、C 指针、没闭合的方括号），
+ * 合起来是平方级：120 KB 的一段要 4 秒多，2 MiB 以内能把预览卡上十几分钟。这里保证每种查找合起来只扫一遍：
+ * - 括号配对一次用栈算好（和原来「深度回到 0 的第一个」是同一个结果）；
+ * - 别的记号「从这儿往后没有了」是单调的——从 p 往后找不到，从更后面找也找不到——记下来直接跳过。
+ */
+class InlineScan {
+  readonly text: string;
+  private pairs = new Map<string, Int32Array>();
+  private readonly dead = new Map<string, number>();
+
+  constructor(text: string) {
+    this.text = text;
   }
-  return -1;
+
+  /** text[at] 是 open 时，和它配对的 close 在哪；没有回 -1 */
+  pairOf(open: "[" | "(", at: number): number {
+    let table = this.pairs.get(open);
+    if (!table) {
+      const close = open === "[" ? "]" : ")";
+      const s = this.text;
+      table = new Int32Array(s.length).fill(-1);
+      const stack: number[] = [];
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (c === "\\") { i++; continue; }
+        if (c === open) stack.push(i);
+        else if (c === close) {
+          const start = stack.pop();
+          if (start !== undefined) table[start] = i;
+        }
+      }
+      this.pairs.set(open, table);
+    }
+    return table[at] ?? -1;
+  }
+
+  private search(key: string, from: number, find: () => number): number {
+    const dead = this.dead.get(key);
+    if (dead !== undefined && from >= dead) return -1;
+    const found = find();
+    if (found < 0) this.dead.set(key, from);
+    return found;
+  }
+
+  /** 同 text.indexOf(mark, from) */
+  indexOf(mark: string, from: number): number {
+    return this.search(mark, from, () => this.text.indexOf(mark, from));
+  }
+
+  /** 单个 `*` 或 `_` 的闭合：前面不是空格、后面不是同一个字符；`_` 后面紧跟字母数字的不算（蛇形标识符） */
+  closingSingle(ch: string, from: number): number {
+    return this.search(`1${ch}`, from, () => {
+      const s = this.text;
+      for (let i = from; i < s.length; i++) {
+        if (s[i] === "\\") { i++; continue; }
+        if (s[i] === ch && s[i - 1] !== " " && s[i + 1] !== ch) {
+          if (ch === "_" && /[A-Za-z0-9]/.test(s[i + 1] ?? "")) continue;
+          return i;
+        }
+      }
+      return -1;
+    });
+  }
 }
 
-function findClosingSingle(s: string, ch: string, from: number): number {
-  for (let i = from; i < s.length; i++) {
-    if (s[i] === "\\") { i++; continue; }
-    if (s[i] === ch && s[i - 1] !== " " && s[i + 1] !== ch) {
-      if (ch === "_" && /[A-Za-z0-9]/.test(s[i + 1] ?? "")) continue;
-      return i;
-    }
-  }
-  return -1;
-}
+const AUTOLINK_RE = /https?:\/\/[^\s<>()]+/y;
 
 export function parseInline(text: string): MdInline[] {
+  return inline(text, 0);
+}
+
+function inline(text: string, depth: number): MdInline[] {
+  // 链接、强调互相套得太深：当普通文字（5000 层的 [[[…](y)](y)](y) 曾经把栈撑爆）
+  if (depth > MD_MAX_NEST) return text ? [{ type: "text", text }] : [];
   const out: MdInline[] = [];
+  const scan = new InlineScan(text);
   let buf = "";
   let i = 0;
   const flush = () => { if (buf) { out.push({ type: "text", text: buf }); buf = ""; } };
@@ -225,7 +321,7 @@ export function parseInline(text: string): MdInline[] {
     if (ch === "`") {
       let n = 1;
       while (text[i + n] === "`") n++;
-      const end = text.indexOf("`".repeat(n), i + n);
+      const end = scan.indexOf("`".repeat(n), i + n);
       if (end >= 0) {
         flush();
         let code = text.slice(i + n, end);
@@ -237,47 +333,48 @@ export function parseInline(text: string): MdInline[] {
     if ((ch === "!" && text[i + 1] === "[") || ch === "[") {
       const isImg = ch === "!";
       const b0 = isImg ? i + 1 : i;
-      const b1 = findPair(text, "[", "]", b0);
+      const b1 = scan.pairOf("[", b0);
       if (b1 > b0 && text[b1 + 1] === "(") {
-        const p1 = findPair(text, "(", ")", b1 + 1);
+        const p1 = scan.pairOf("(", b1 + 1);
         if (p1 > b1 + 1) {
           flush();
           const label = text.slice(b0 + 1, b1);
           const href = text.slice(b1 + 2, p1).trim().replace(/^<(.+)>$/, "$1").split(/\s+"/)[0] ?? "";
-          out.push(isImg ? { type: "image", alt: label, src: href } : { type: "link", href, children: parseInline(label) });
+          out.push(isImg ? { type: "image", alt: label, src: href } : { type: "link", href, children: inline(label, depth + 1) });
           i = p1 + 1; continue;
         }
       }
     }
     if ((text.startsWith("***", i) || text.startsWith("___", i)) && text[i + 3] !== " ") {
-      const end = text.indexOf(text.slice(i, i + 3), i + 3);
+      const end = scan.indexOf(text.slice(i, i + 3), i + 3);
       if (end > i + 3) {
         flush();
-        out.push({ type: "strong", children: [{ type: "em", children: parseInline(text.slice(i + 3, end)) }] });
+        out.push({ type: "strong", children: [{ type: "em", children: inline(text.slice(i + 3, end), depth + 1) }] });
         i = end + 3; continue;
       }
     }
     if ((text.startsWith("**", i) || text.startsWith("__", i) || text.startsWith("~~", i)) && text[i + 2] !== " ") {
       const mark = text.slice(i, i + 2);
-      const end = text.indexOf(mark, i + 2);
+      const end = scan.indexOf(mark, i + 2);
       if (end > i + 2) {
         flush();
-        out.push({ type: mark === "~~" ? "del" : "strong", children: parseInline(text.slice(i + 2, end)) });
+        out.push({ type: mark === "~~" ? "del" : "strong", children: inline(text.slice(i + 2, end), depth + 1) });
         i = end + 2; continue;
       }
     }
     if ((ch === "*" || ch === "_") && text[i + 1] !== " " && text[i + 1] !== ch) {
       if (!(ch === "_" && i > 0 && /[A-Za-z0-9]/.test(text[i - 1] ?? ""))) {
-        const end = findClosingSingle(text, ch, i + 1);
+        const end = scan.closingSingle(ch, i + 1);
         if (end > i + 1) {
           flush();
-          out.push({ type: "em", children: parseInline(text.slice(i + 1, end)) });
+          out.push({ type: "em", children: inline(text.slice(i + 1, end), depth + 1) });
           i = end + 1; continue;
         }
       }
     }
     if (ch === "h" && (text.startsWith("https://", i) || text.startsWith("http://", i))) {
-      const m = /^https?:\/\/[^\s<>()]+/.exec(text.slice(i));
+      AUTOLINK_RE.lastIndex = i;
+      const m = AUTOLINK_RE.exec(text);
       if (m) {
         const url = m[0].replace(/[.,;:!?]+$/, "");
         flush();
