@@ -189,3 +189,15 @@ test("输出被截断：切掉最后那条半截的记录，没截断原样返�
   // 一条完整的都没有
   assert.equal(wholeRecords({ stdout: Buffer.from("1\t0\ta.t"), truncated: true }, 0).length, 0);
 });
+
+test("git 环境：消息固定成英文（靠原文认「不是仓库」），字符处理照主人的", () => {
+  const env = gitEnv({ PATH: "/bin", LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8", LANGUAGE: "zh_CN:zh" });
+  assert.equal(env.LC_MESSAGES, "C");
+  assert.equal(env.LC_ALL, undefined, "LC_ALL 会盖住 LC_MESSAGES");
+  assert.equal(env.LANGUAGE, undefined, "gettext 先看 LANGUAGE");
+  assert.equal(env.LC_CTYPE, "zh_CN.UTF-8");
+  assert.equal(env.LANG, "zh_CN.UTF-8");
+  // 已经单独设了 LC_CTYPE 的不动
+  assert.equal(gitEnv({ LC_ALL: "zh_CN.UTF-8", LC_CTYPE: "en_US.UTF-8" }).LC_CTYPE, "en_US.UTF-8");
+  assert.equal(gitEnv({ PATH: "/bin" }).LC_CTYPE, undefined);
+});

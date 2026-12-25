@@ -13,8 +13,16 @@ export function gitEnv(base, config) {
             env[`GIT_CONFIG_VALUE_${i}`] = value;
         });
     }
+    // 「不是仓库」这类判断靠 git 的英文原文；带翻译的 git 在中文环境里印的是译文，文件树和 Git 视图就进不了
+    // 「不是仓库」的空态。只把消息固定成英文：LC_ALL 会连消息一起盖住，拆成只管字符的 LC_CTYPE
+    if (env.LC_ALL !== undefined) {
+        env.LC_CTYPE ??= env.LC_ALL;
+        delete env.LC_ALL;
+    }
+    delete env.LANGUAGE;
     return {
         ...env,
+        LC_MESSAGES: "C",
         GIT_TERMINAL_PROMPT: "0",
         GIT_ASKPASS: "/usr/bin/false",
         SSH_ASKPASS: "/usr/bin/false",
