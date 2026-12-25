@@ -474,6 +474,7 @@
             },
             async log(project, opts = {}) {
               callCounts.log++;
+              if (failMode === "log") throw apiErr(50211, "err.git.failed", { detail: "fatal: bad object HEAD" });
               const skip = opts.skip ?? 0;
               const list = mockGit.resolveLog(opts.ref);
               // 压测模式（?commits=1000）首屏返回全量，便于直接测量 1000 条提交虚拟滚动帧间隔

@@ -260,7 +260,8 @@ export function createMockGit(fixture, syntheticRefs, apiErr, opts = {}) {
       // 若工作树游离 HEAD 指向某个未展开分支的 oid，构造一条游离历史
       const wt = worktrees.find((w) => w.head?.toLowerCase().startsWith(ref));
       if (wt) return buildBranchHistory(`detached/${wt.name}`);
-      return baseLog.slice(Math.min(2, baseLog.length));
+      // 哪儿都没有这个提交：和真 git 一样报错（以前随手回了一段历史，「找不到提交」的说明就永远验不到）
+      throw apiErr(50211, "err.git.failed", { exitCode: 128, detail: `fatal: bad object ${ref}` });
     }
     return buildBranchHistory(ref);
   }
