@@ -22,6 +22,13 @@ export function isTooLargeError(err) {
     const e = err;
     return e.code === 41300 || e.message === "err.request.tooLarge";
 }
+/** 后台返回「不是普通文件」（42204 / err.workspace.notFile）：文件夹、管道之类。 */
+export function isNotFileError(err) {
+    if (!err || typeof err !== "object")
+        return false;
+    const e = err;
+    return e.code === 42204 || e.message === "err.workspace.notFile";
+}
 /** 宿主返回「路径不存在」（40408 / err.workspace.notFound）。 */
 export function isNotFoundError(err) {
     if (!err || typeof err !== "object")

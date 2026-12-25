@@ -7,17 +7,15 @@
 import { prepareTextPreview, textPreviewBanner } from "../core/files-state.js";
 import { baseName, fileExt, formatApiError, formatBytes, isPreviewImage, parentDir } from "../core/format.js";
 import { sectionLabel } from "../core/git-view.js";
-import { languageDisplayName, tokenizeLine } from "../core/highlight.js";
+import { languageDisplayName } from "../core/highlight.js";
 import { isMarkdownFile } from "../core/markdown.js";
-import { computeLineScrollTop, computeVisibleLines, pickGitDiffForPath } from "../core/open-follow.js";
-import { isNotFoundError, isTooLargeError } from "../sdk/deskmate.js";
-import { el, icon } from "./icons.js";
-import { buildMarkdownDocument } from "./markdown-view.js";
+import { LatestOnly, pickGitDiffForPath } from "../core/open-follow.js";
+import { isNotFileError, isNotFoundError, isTooLargeError } from "../sdk/deskmate.js";
+import { el, icon, iconButton } from "./icons.js";
 import { buildStateView } from "./page-runtime.js";
 import { DIFF_ROW_HEIGHT, fetchCommitFileDiff, fetchTargetDiff, renderDiffRowEl } from "./preview-diff.js";
+import { mountTextPreview } from "./preview-text.js";
 import { VirtualList } from "./virtual-list.js";
-const CODE_ROW_HEIGHT = 20;
-const WORD_WRAP_LINE_CAP = 4000;
 async function readStatMeta(io) {
     try {
         const st = (await io.workspace.stat(io.projectId, [io.path]))[0];
@@ -43,137 +41,12 @@ async function readTextOrInfo(io, previewer, map) {
             return { status: "aborted" };
         if (isNotFoundError(err))
             return { status: "info", path: io.path, data: { reason: "missing", path: io.path } };
+        if (isNotFileError(err))
+            return { status: "info", path: io.path, data: { reason: "not-file", path: io.path } };
         if (isTooLargeError(err))
             return { status: "info", path: io.path, data: { reason: "too-large", path: io.path, ...(await readStatMeta(io)) } };
         return { status: "info", path: io.path, data: { reason: "error", path: io.path, errorText: formatApiError(err, "读取文件失败，请稍后重试。") } };
     }
-}
-function renderCodeLine(text, idx, lang, states, digits, flashLine, targetLine = 0) {
-    const row = el("div", flashLine === idx + 1 ? "code-line is-flash" : targetLine === idx + 1 ? "code-line is-target" : "code-line");
-    const ln = el("span", "code-ln mono", String(idx + 1));
-    ln.style.width = `${Math.max(34, digits * 7.5 + 16)}px`;
-    const code = el("span", "code-txt mono");
-    const tokens = tokenizeLine(text, lang, (states[idx] ?? 0));
-    if (!tokens.length)
-        code.textContent = " ";
-    else
-        for (const t of tokens)
-            code.appendChild(t.type === "plain" ? document.createTextNode(t.text) : el("span", `tok-${t.type}`, t.text));
-    row.append(ln, code);
-    return row;
-}
-function mountTextPreview(host, data, opts) {
-    let scroller = null, vlist = null;
-    // 跳到的那一行：闪完以后留一道细边，不用自己数行号（找茬「打开」#9），跳到别处才换
-    let targetLine = 0;
-    let flashLine = 0, flashTimer = null, lastWrap = false, lastMode = "";
-    const clearFlash = () => { if (flashTimer !== null) {
-        clearTimeout(flashTimer);
-        flashTimer = null;
-    } };
-    let markdownAbort;
-    const disposeBody = () => {
-        markdownAbort?.abort();
-        markdownAbort = undefined;
-        vlist?.dispose();
-        vlist = null;
-        scroller = null;
-    };
-    const draw = (o, forceRebuild) => {
-        o.setBanner(textPreviewBanner(data));
-        if (data.isMarkdown && !data.plainFallback && o.mode === "rendered") {
-            disposeBody();
-            const box = el("div", o.animateSwap ? "md-scroll is-swap" : "md-scroll");
-            markdownAbort = new AbortController();
-            box.appendChild(buildMarkdownDocument({
-                signal: markdownAbort.signal, filePath: o.path, text: data.rawText, resolveImageUrl: o.callbacks.resolveImageUrl, onOpenInternalFile: o.callbacks.onOpenInternalFile,
-            }));
-            host.replaceChildren(box);
-            scroller = box;
-            o.attachScroller(box);
-            if (o.preserveScroll)
-                box.scrollTop = o.savedScrollTop;
-            o.setFooter(`Markdown · 渲染 · ${data.lines.length.toLocaleString()} 行`, `${formatBytes(data.size)} · 只读`);
-            lastMode = o.mode;
-            lastWrap = o.wordWrap;
-            return;
-        }
-        const badge = data.plainFallback ? "纯文本" : data.isMarkdown ? "Markdown · 源码" : languageDisplayName(o.path);
-        o.setFooter(`${badge} · ${data.lines.length.toLocaleString()} 行`, `${formatBytes(data.size)} · 只读`);
-        const wrap = o.wordWrap && !data.plainFallback;
-        if (wrap) {
-            disposeBody();
-            const box = el("div", o.animateSwap ? "code-scroll is-wrapped is-swap" : "code-scroll is-wrapped");
-            const cap = Math.min(data.lines.length, WORD_WRAP_LINE_CAP);
-            const frag = document.createDocumentFragment();
-            for (let i = 0; i < cap; i++)
-                frag.appendChild(renderCodeLine(data.lines[i] ?? "", i, data.lang, data.lineStates, data.gutterDigits, flashLine, targetLine));
-            if (data.lines.length > cap)
-                frag.appendChild(el("div", "code-wrap-note", `自动换行模式最多渲染前 ${cap.toLocaleString()} 行，关闭换行可虚拟滚动全部 ${data.lines.length.toLocaleString()} 行。`));
-            box.appendChild(frag);
-            host.replaceChildren(box);
-            scroller = box;
-            o.attachScroller(box);
-            if (o.preserveScroll)
-                box.scrollTop = o.savedScrollTop;
-            lastMode = o.mode;
-            lastWrap = wrap;
-            return;
-        }
-        if (forceRebuild || !vlist || !scroller || lastWrap !== wrap || lastMode !== o.mode) {
-            disposeBody();
-            const box = el("div", o.animateSwap ? "code-scroll is-swap" : "code-scroll");
-            host.replaceChildren(box);
-            scroller = box;
-            o.attachScroller(box);
-            vlist = new VirtualList({
-                container: box, rowHeight: CODE_ROW_HEIGHT, overscan: 8,
-                renderRow: (text, idx) => renderCodeLine(text, idx, data.lang, data.lineStates, data.gutterDigits, flashLine, targetLine),
-            });
-        }
-        vlist.setItems(data.lines, o.preserveScroll);
-        if (o.preserveScroll && scroller) {
-            scroller.scrollTop = o.savedScrollTop;
-            vlist.refresh();
-        }
-        lastMode = o.mode;
-        lastWrap = wrap;
-    };
-    draw(opts, true);
-    return {
-        update: (next) => draw(next, false),
-        view: () => {
-            const renderedMd = data.isMarkdown && !data.plainFallback && lastMode === "rendered";
-            const lines = !renderedMd && scroller ? computeVisibleLines(scroller.scrollTop, scroller.clientHeight || 400, CODE_ROW_HEIGHT, data.lines.length) : undefined;
-            return { ...(lines ? { lines } : {}), totalLines: data.lines.length, mountedLines: vlist?.mountedRowCount() ?? 0 };
-        },
-        scrollToLine: (line) => {
-            if (!scroller || !data.lines.length)
-                return;
-            const clamped = Math.max(1, Math.min(data.lines.length, Math.floor(line)));
-            clearFlash();
-            flashLine = clamped;
-            targetLine = clamped;
-            scroller.querySelectorAll(".code-line.is-target").forEach((n) => n.classList.remove("is-target"));
-            if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-                flashTimer = setTimeout(() => {
-                    flashTimer = null;
-                    flashLine = 0;
-                    scroller?.querySelectorAll(".code-line.is-flash").forEach((n) => { n.classList.remove("is-flash"); n.classList.add("is-target"); });
-                }, 620);
-            }
-            if (vlist) {
-                scroller.scrollTop = computeLineScrollTop(clamped, data.lines.length, CODE_ROW_HEIGHT, scroller.clientHeight || 400);
-                vlist.refresh();
-            }
-            else {
-                const n = scroller.children[clamped - 1];
-                if (n)
-                    scroller.scrollTop = Math.max(0, n.offsetTop - Math.floor((scroller.clientHeight || 400) * 0.35));
-            }
-        },
-        dispose: () => { clearFlash(); disposeBody(); },
-    };
 }
 const infoPreviewer = {
     id: "info", match: () => false, icon: "file", label: (p) => fileExt(p).slice(1).toUpperCase() || "文件",
@@ -187,19 +60,32 @@ const infoPreviewer = {
             binary: { iconName: "file", tone: "neutral", title: "二进制文件，暂不支持内联预览", desc: "包含非文本内容，为节省内存跳过直接展示。" },
             "too-large": { iconName: "alert", tone: "warn", title: "文件太大，超出预览上限", desc: "体积超过只读接口允许的单次预览限额，暂不展开全文。" },
             missing: { iconName: "file", tone: "warn", title: "找不到这个文件", desc: "项目目录里现在没有这个路径，可能已被移动或删除。" },
+            "not-file": { iconName: "folder", tone: "neutral", title: "这不是一个文件", desc: "这个路径是文件夹或别的特殊文件，没有内容可以预览；文件夹请在文件树里看。" },
             error: { iconName: "alert", tone: "danger", title: "读取文件失败", desc: data.errorText ?? "请稍后刷新重试。" },
         };
-        const dl = el("dl", "info-meta-grid");
-        dl.append(el("dt", "", "类型"), el("dd", "mono", typeLabel));
-        if (data.size !== undefined)
-            dl.append(el("dt", "", "大小"), el("dd", "mono", formatBytes(data.size)));
-        if (data.mtimeMs)
-            dl.append(el("dt", "", "修改时间"), el("dd", "mono", new Date(data.mtimeMs).toLocaleString()));
-        host.replaceChildren(buildStateView({
-            ...spec[data.reason],
-            meta: data.path,
-            ...(data.reason !== "missing" ? { extra: [dl] } : {}),
-        }));
+        const extra = [];
+        if (data.reason === "binary" || data.reason === "too-large" || data.reason === "error") {
+            const dl = el("dl", "info-meta-grid");
+            dl.append(el("dt", "", "类型"), el("dd", "mono", typeLabel));
+            if (data.size !== undefined)
+                dl.append(el("dt", "", "大小"), el("dd", "mono", formatBytes(data.size)));
+            if (data.mtimeMs)
+                dl.append(el("dt", "", "修改时间"), el("dd", "mono", new Date(data.mtimeMs).toLocaleString()));
+            extra.push(dl);
+        }
+        // 以前这张卡是死胡同：读失败没有重试，看不了的文件只能回文件树右键。动作只放真能用的
+        const actions = el("div", "state-actions");
+        if (data.reason === "error" || data.reason === "missing")
+            actions.appendChild(iconButton("refresh", "重新读取这个文件", () => opts.callbacks.onRetry()));
+        const sys = opts.callbacks.systemOpen;
+        if (sys?.available() && data.reason !== "missing") {
+            if (data.reason !== "not-file")
+                actions.appendChild(iconButton("external-link", "用默认应用打开", () => sys.openDefault(data.path)));
+            actions.appendChild(iconButton("folder-open", "在访达中显示", () => sys.reveal(data.path)));
+        }
+        if (actions.childElementCount > 0)
+            extra.push(actions);
+        host.replaceChildren(buildStateView({ ...spec[data.reason], meta: data.path, ...(extra.length ? { extra } : {}) }));
         return { dispose: () => { } };
     },
 };
@@ -225,7 +111,7 @@ const imagePreviewer = {
         catch (err) {
             if (io.signal?.aborted)
                 return { status: "aborted" };
-            const reason = isNotFoundError(err) ? "missing" : isTooLargeError(err) ? "too-large" : "error";
+            const reason = isNotFoundError(err) ? "missing" : isNotFileError(err) ? "not-file" : isTooLargeError(err) ? "too-large" : "error";
             return { status: "info", path: io.path, data: { reason, path: io.path, errorText: formatApiError(err, "读取图片失败。") } };
         }
     },
@@ -262,9 +148,14 @@ const csvPreviewer = {
         void import("./preview-csv.js").then(({ mountCsvTable }) => {
             if (disposed)
                 return;
-            const m = mountCsvTable(host, opts.path, data.text, opts.animateSwap);
+            // 文件一变就重画：滚到哪儿了要放回去（以前每次都回左上角，agent 往里追加数据时没法看）
+            const m = mountCsvTable(host, opts.path, data.text, {
+                animateSwap: opts.animateSwap, truncated: data.truncated,
+                scrollTop: opts.preserveScroll ? opts.savedScrollTop : 0, scrollLeft: opts.preserveScroll ? opts.savedScrollLeft : 0,
+            });
             opts.attachScroller(m.scroller);
             opts.setFooter(m.footerLeft, `${formatBytes(data.size)} · 只读`);
+            opts.setBanner([textPreviewBanner(data), ...m.notes].filter(Boolean).join(" ") || null);
         }).catch(() => { if (!disposed)
             host.replaceChildren(buildStateView({ iconName: "alert", tone: "danger", title: "表格预览器加载失败" })); });
         return { dispose: () => { disposed = true; } };
@@ -297,6 +188,10 @@ export class PreviewStageView {
     diffVList = null;
     activeLoaded = null;
     activePath = null;
+    /** 正在显示的改动是哪一份（路径 + 来源）：同一份重取时原地换行，不回顶 */
+    diffKey = null;
+    /** 每开始画一样东西记一次：异步的结果回来时不是最新的就不画 */
+    latest = new LatestOnly();
     progScrollUntil = 0;
     onScrollBound;
     constructor(callbacks) {
@@ -313,6 +208,10 @@ export class PreviewStageView {
             markUser(); this.callbacks.onScrollSettle(); };
     }
     getScrollTop() { return this.scrollEl?.scrollTop ?? 0; }
+    /** 读文件期间在舞台顶上走一条细进度条（慢的时候看得出点上了） */
+    setLoading(on) { this.rootEl.classList.toggle("is-loading", on); }
+    /** 在横幅里说一句（打不开之类） */
+    notify(text) { this.setBanner(text); }
     getVisibleLines() { return this.activeHandle?.view?.().lines; }
     getMetrics() {
         const v = this.activeHandle?.view?.();
@@ -332,6 +231,7 @@ export class PreviewStageView {
         this.activeHandle = null;
         this.diffVList?.dispose();
         this.diffVList = null;
+        this.diffKey = null;
         this.scrollEl?.removeEventListener("scroll", this.onScrollBound);
         this.scrollEl = null;
     }
@@ -344,6 +244,7 @@ export class PreviewStageView {
     };
     /** 空态：一句话 + 可选「这个对话最近碰过的文件」快捷列表；没有记录时只留一句话。 */
     renderEmpty(recentFiles, onPickRecent) {
+        this.latest.begin();
         this.clearActive();
         this.activeLoaded = null;
         this.activePath = null;
@@ -378,31 +279,53 @@ export class PreviewStageView {
     renderContent(loaded, opts) {
         if (!loaded || (loaded.status !== "ok" && loaded.status !== "info"))
             return;
+        this.latest.begin();
         const sameLoaded = loaded === this.activeLoaded && this.activeHandle !== null && this.diffVList === null;
         const mountOpts = {
             path: loaded.path, mode: opts.mode, wordWrap: opts.wordWrap,
             preserveScroll: opts.preserveScroll, savedScrollTop: opts.savedScrollTop ?? 0,
+            savedScrollLeft: opts.preserveScroll ? (this.scrollEl?.scrollLeft ?? 0) : 0,
             animateSwap: Boolean(opts.animateSwap && this.activePath !== loaded.path),
             callbacks: this.callbacks, attachScroller: (s) => this.attachScroller(s), setBanner: this.setBanner, setFooter: this.setFooter,
         };
         this.progScrollUntil = performance.now() + 120;
-        if (sameLoaded && this.activeHandle?.update) {
-            this.activeHandle.update(mountOpts);
+        // 预览器画的时候抛错（内容怪到解析器没料到）：以前正文留着上一个文件、面包屑却已经换成新文件，主人会把 A 的内容当成 B 读。
+        // 现在换成一张说明卡
+        try {
+            if (sameLoaded && this.activeHandle?.update) {
+                this.activeHandle.update(mountOpts);
+                return;
+            }
+            this.clearActive();
+            this.activeLoaded = loaded;
+            this.activePath = loaded.path;
+            this.activeHandle = loaded.status === "info" ? infoPreviewer.mount(this.bodyEl, loaded.data, mountOpts) : loaded.previewer.mount(this.bodyEl, loaded.data, mountOpts);
+        }
+        catch (error) {
+            console.error("[workspace/preview] 预览器出错", error);
+            this.clearActive();
+            this.activeLoaded = null;
+            this.activePath = loaded.path;
+            this.activeHandle = infoPreviewer.mount(this.bodyEl, { reason: "error", path: loaded.path, errorText: "预览这个文件时出错了，内容没有显示出来。" }, mountOpts);
+        }
+    }
+    mountDiffResult(relPath, key, parsed, truncated, opts) {
+        const showsRows = !parsed.binary && !parsed.empty;
+        // 同一份改动重取（别的文件变了引起的 git status 广播、这个文件又改了）：原地换行，滚到哪儿还在哪儿。
+        // 以前每次都拆掉重建、回到第一行并重播切入动画，agent 干活时长 diff 根本读不下去
+        if (showsRows && this.diffVList && this.diffKey === key) {
+            this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
+            this.setFooter(opts.footerLeft, opts.footerRight);
+            this.diffVList.setItems(parsed.rows, true);
             return;
         }
-        this.clearActive();
-        this.activeLoaded = loaded;
-        this.activePath = loaded.path;
-        this.activeHandle = loaded.status === "info" ? infoPreviewer.mount(this.bodyEl, loaded.data, mountOpts) : loaded.previewer.mount(this.bodyEl, loaded.data, mountOpts);
-    }
-    mountDiffResult(relPath, parsed, truncated, opts) {
         this.clearActive();
         if (opts.clearLoaded)
             this.activeLoaded = null;
         this.activePath = relPath;
         this.setBanner(truncated ? "补丁体积超出上限，已截断展示前段内容。" : null);
         this.setFooter(opts.footerLeft, opts.footerRight);
-        if (parsed.binary || parsed.empty) {
+        if (!showsRows) {
             this.bodyEl.replaceChildren(buildStateView({
                 iconName: parsed.binary ? "file" : "git-diff",
                 title: parsed.binary ? opts.binaryTitle : opts.emptyTitle,
@@ -416,10 +339,12 @@ export class PreviewStageView {
         this.bodyEl.replaceChildren(scroller);
         this.attachScroller(scroller);
         this.diffVList = new VirtualList({ container: scroller, rowHeight: DIFF_ROW_HEIGHT, overscan: 8, renderRow: renderDiffRowEl });
+        this.diffKey = key;
         this.diffVList.setItems(parsed.rows, false);
     }
     /** 切换至 Git 改动前先保留旧画面，待补丁就绪后一次性替换，避免闪白与抖动。 */
     async renderGitDiff(api, projectId, relPath, gitStatus, signal) {
+        const current = this.latest.begin();
         const target = pickGitDiffForPath(gitStatus, relPath);
         if (!target) {
             this.clearActive();
@@ -434,9 +359,10 @@ export class PreviewStageView {
         }
         try {
             const res = await fetchTargetDiff(api, projectId, target, signal);
-            if (!res || signal?.aborted)
+            // 等的这一会儿主人切回了「内容」、点了别的文件：这份晚到的改动不画
+            if (!res || signal?.aborted || !current())
                 return;
-            this.mountDiffResult(relPath, res.parsed, res.truncated, {
+            this.mountDiffResult(relPath, `git:${target.section}:${relPath}`, res.parsed, res.truncated, {
                 footerLeft: `${sectionLabel(target.section)} · +${res.parsed.additions} −${res.parsed.deletions}`,
                 footerRight: "相对 HEAD · 只读",
                 binaryTitle: "二进制文件改动",
@@ -445,7 +371,7 @@ export class PreviewStageView {
             });
         }
         catch (err) {
-            if (signal?.aborted)
+            if (signal?.aborted || !current())
                 return;
             this.clearActive();
             this.setBanner(null);
@@ -458,6 +384,7 @@ export class PreviewStageView {
     }
     /** 历史提交文件改动模式：展示某次提交里单个文件的行内 Diff，就绪后一次性替换不闪白。 */
     async renderCommitDiff(api, projectId, relPath, commitOid, onBackToWorking, signal) {
+        const current = this.latest.begin();
         const short = commitOid.slice(0, 7);
         const makeBackBtn = () => {
             const btn = Object.assign(el("button", "state-link-btn", "查看这个文件现在的样子"), { type: "button" });
@@ -466,9 +393,9 @@ export class PreviewStageView {
         };
         try {
             const res = await fetchCommitFileDiff(api, projectId, relPath, commitOid, signal);
-            if (!res || signal?.aborted)
+            if (!res || signal?.aborted || !current())
                 return;
-            this.mountDiffResult(relPath, res.parsed, res.truncated, {
+            this.mountDiffResult(relPath, `commit:${commitOid}:${relPath}`, res.parsed, res.truncated, {
                 clearLoaded: true,
                 footerLeft: `提交 ${short} · +${res.parsed.additions} −${res.parsed.deletions}`,
                 footerRight: "历史提交改动 · 只读",
@@ -479,7 +406,7 @@ export class PreviewStageView {
             });
         }
         catch (err) {
-            if (signal?.aborted)
+            if (signal?.aborted || !current())
                 return;
             this.clearActive();
             this.activeLoaded = null;
@@ -491,19 +418,20 @@ export class PreviewStageView {
             }));
         }
     }
-    /** 提交号无效或无法读取时的兜底卡片。 */
-    renderCommitFileUnsupported(oid, relPath, onBackToWorking) {
+    /** 提交号不像提交号（agent 写错了、存下来的旧状态坏了）：照实说，不说成「功能还没做」。 */
+    renderInvalidCommit(oid, relPath, onBackToWorking) {
+        this.latest.begin();
         this.clearActive();
         this.activeLoaded = null;
         this.activePath = relPath;
         this.setBanner(null);
-        this.setFooter(`${relPath} @ ${oid.slice(0, 7)}`, "历史提交快照");
-        const backBtn = Object.assign(el("button", "state-link-btn", "查看当前工作区版本"), { type: "button" });
+        this.setFooter(`${relPath} @ ${oid.slice(0, 7)}`, "历史提交改动");
+        const backBtn = Object.assign(el("button", "state-link-btn", "查看这个文件现在的样子"), { type: "button" });
         backBtn.addEventListener("click", onBackToWorking);
         this.bodyEl.replaceChildren(buildStateView({
             iconName: "git-commit", tone: "warn",
-            title: `暂不支持直接读取提交 ${oid.slice(0, 7)} 的文件内容`,
-            desc: "这一版还看不了某次提交里的文件和改动，后面的版本会补上。",
+            title: "这个提交号无效",
+            desc: `「${oid.slice(0, 64)}」不是 7 到 64 位十六进制的提交号，没法读它的改动。`,
             meta: relPath, extra: [backBtn],
         }));
     }

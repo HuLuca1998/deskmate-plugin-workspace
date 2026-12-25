@@ -6,7 +6,7 @@
  */
 import { isValidCommitOid } from "../core/branch-history.ts";
 import { clampPopoverLeft } from "../core/files-state.ts";
-import { formatApiError, normalizeRelPath, shortOid } from "../core/format.ts";
+import { baseName, formatApiError, normalizeRelPath, shortOid } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
 import {
@@ -70,7 +70,8 @@ const backToWorking = () => {
 const reopenCurrent = async (preserveScroll: boolean) => {
   if (!currentFilePath) return;
   if (activeTab === "commit-file" && currentCommitOid) await openCommitDiff(currentFilePath, currentCommitOid);
-  else await openFile(currentFilePath, { preserveScroll, tab: activeTab });
+  // 保留滚动位置时不带页签：读文件这一会儿主人切了页签的话，读完不能把他切回去
+  else await openFile(currentFilePath, { preserveScroll, ...(preserveScroll ? {} : { tab: activeTab }) });
 };
 
 const backWorkingBtn = Object.assign(el("button", "back-working-btn"), { type: "button", hidden: true });
@@ -125,17 +126,24 @@ const stageView = new PreviewStageView({
   resolveImageUrl: (relPath) => (host.project ? api.workspace.contentUrl(host.project, relPath) : Promise.reject(new Error("项目未打开"))),
   onOpenInternalFile: (relPath, line) => {
     onUserInteract();
-    void (async () => {
-      // 预览里 Markdown 链接指向文件夹：和对话里点的一样交给文件树展开（找茬「打开」#2）
-      if (!line && host.project && (await isFolder(relPath))) {
-        host.openInSession({ kind: "folder", project: host.project, path: relPath });
-        return;
-      }
-      await openFile(relPath, { preserveScroll: false, ...(line ? { line } : {}), source: "user" });
-    })();
+    // 预览里 Markdown 链接指向文件夹：和对话里点的一样交给文件树展开（找茬「打开」#2）
+    void openFile(relPath, { preserveScroll: false, ...(line ? { line } : {}), source: "user", folderToTree: !line });
   },
   onScrollSettle: () => { host.scheduleView(150); persistState(); },
   onUserInteract,
+  onRetry: () => void reopenCurrent(true),
+  // 这两项动的是跑服务那台电脑的桌面：只在 macOS 客户端里给（旧宿主没有 inClient，宁可不给）
+  systemOpen: {
+    available: () => ctx.inClient?.() === true && Boolean(host.project),
+    openDefault: (relPath) => {
+      void api.workspace.openDefault(host.project, relPath).then((res) => {
+        if (res.revealed) stageView.notify(`${baseName(relPath)} 打开就会运行，没有直接打开，已在访达中选中。`);
+      }).catch(() => stageView.notify(`没能打开 ${baseName(relPath)}。`));
+    },
+    reveal: (relPath) => {
+      void api.workspace.reveal(host.project, relPath).catch(() => stageView.notify(`没能在访达中显示 ${baseName(relPath)}。`));
+    },
+  },
 });
 
 const host = new SessionViewHost({
@@ -193,12 +201,9 @@ const host = new SessionViewHost({
   onExecuteOpen: async (ev) => {
     if (ev.target.kind === "file") {
       // 交来的「文件」其实是文件夹（agent 给的路径、老宿主）：转给文件树展开，不在预览里报「不是普通文件」
-      if (ev.source !== "follow" && (await isFolder(ev.target.path))) {
-        host.openInSession({ kind: "folder", project: ev.target.project, path: ev.target.path });
-        return;
-      }
       await openFile(ev.target.path, {
         preserveScroll: false, ...(ev.target.line ? { line: ev.target.line } : {}), source: ev.source, tab: "content",
+        folderToTree: ev.source !== "follow",
       });
     } else if (ev.target.kind === "gitDiff") {
       if (ev.target.commit) {
@@ -231,15 +236,6 @@ const host = new SessionViewHost({
     };
   },
 });
-
-async function isFolder(relPath: string): Promise<boolean> {
-  try {
-    const st = (await api.workspace.stat(host.project, [relPath]))[0];
-    return !!st && !("missing" in st) && st.kind === "dir";
-  } catch {
-    return false;
-  }
-}
 
 const stateBucket = new PersistedBucket(ctx, PREVIEW_VIEW_STATE_KEY, host.session, parsePreviewSessionState);
 
@@ -395,7 +391,7 @@ function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideSc
   if (!currentFilePath) { renderEmpty(); return; }
   if (activeTab === "commit-file" && currentCommitOid) {
     if (!isValidCommitOid(currentCommitOid)) {
-      stageView.renderCommitFileUnsupported(currentCommitOid, currentFilePath, backToWorking);
+      stageView.renderInvalidCommit(currentCommitOid, currentFilePath, backToWorking);
     } else {
       void stageView.renderCommitDiff(api, host.project, currentFilePath, currentCommitOid, backToWorking, previewAbort?.signal);
     }
@@ -418,6 +414,7 @@ async function openCommitDiff(rawPath: string, rawCommit: string, source?: OpenE
   previewToken++;
   previewAbort?.abort();
   previewAbort = new AbortController();
+  stageView.setLoading(false);
 
   disposeLoadedPreview(currentLoaded);
   currentLoaded = null;
@@ -432,9 +429,16 @@ async function openCommitDiff(rawPath: string, rawCommit: string, source?: OpenE
   host.pushViewNow();
 }
 
+/** 读文件超过这么久还没回来，才在舞台顶上走进度条（快的时候不闪一下） */
+const LOADING_HINT_DELAY_MS = 150;
+
 async function openFile(
   rawPath: string,
-  opts: { preserveScroll: boolean; savedScrollTop?: number; line?: number; source?: OpenEvent["source"]; tab?: PreviewTab },
+  opts: {
+    preserveScroll: boolean; savedScrollTop?: number; line?: number; source?: OpenEvent["source"]; tab?: PreviewTab;
+    /** 读出来发现是文件夹时交给文件树展开，这边什么都不动（读一次就知道，不用先问一遍「是不是文件夹」） */
+    folderToTree?: boolean;
+  },
 ): Promise<boolean> {
   const relPath = normalizeRelPath(rawPath);
   if (!host.project || !relPath) return false;
@@ -442,11 +446,23 @@ async function openFile(
   previewAbort?.abort();
   const ctrl = (previewAbort = new AbortController());
 
-  const loaded = await loadPreview({
-    workspace: api.workspace, projectId: host.project, path: relPath, signal: ctrl.signal,
-  });
+  // 几 MB 的文件、插件进程刚退掉之后的第一次点击要等半秒到几秒：给个「正在读」的样子，免得像没点上
+  const hint = setTimeout(() => stageView.setLoading(true), LOADING_HINT_DELAY_MS);
+  let loaded: LoadedPreview;
+  try {
+    loaded = await loadPreview({ workspace: api.workspace, projectId: host.project, path: relPath, signal: ctrl.signal });
+  } finally {
+    clearTimeout(hint);
+    if (token === previewToken) stageView.setLoading(false);
+  }
   if (ctrl.signal.aborted || token !== previewToken || loaded.status === "aborted") {
     disposeLoadedPreview(loaded);
+    return false;
+  }
+  if (opts.folderToTree && loaded.status === "info" && loaded.data.reason === "not-file") {
+    void host.openInSession({ kind: "folder", project: host.project, path: relPath }).then((ok) => {
+      if (!ok) stageView.notify(`${relPath} 是个文件夹，没能在文件树里打开它。`);
+    });
     return false;
   }
   disposeLoadedPreview(currentLoaded);
@@ -468,8 +484,9 @@ async function handleInvalidation(projectId: string, notice: WorkspaceInvalidati
   if (notice.git?.worktree || notice.git?.shared || notice.resyncRequired) void host.requestGitStatus(140);
   if (!currentFilePath || activeTab === "commit-file") return;
   const clean = normalizeRelPath(currentFilePath);
-  if (notice.resyncRequired || notice.dirsOnly || notice.invalidatedFiles.some((f) => normalizeRelPath(f) === clean)) {
-    await openFile(clean, { preserveScroll: true, tab: activeTab });
+  if (notice.resyncRequired || notice.invalidatedFiles.some((f) => normalizeRelPath(f) === clean)) {
+    // 不带页签：读文件这一会儿主人切了页签的话，读完不能把他切回去
+    await openFile(clean, { preserveScroll: true });
   }
 }
 
@@ -494,7 +511,7 @@ const stopSize = observeSize(app, ctx, ({ width, height }) => {
   app.classList.toggle("is-ultra-short", height < 170);
 });
 
-ctx.settings.onChange((values) => {
+const offSettings = ctx.settings.onChange((values) => {
   const prevWrap = settings.wordWrap;
   settings = readSettings(values); syncToolbar();
   if (prevWrap !== settings.wordWrap && currentFilePath) renderCurrent(true, false);
@@ -502,7 +519,7 @@ ctx.settings.onChange((values) => {
 
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
-  previewAbort?.abort(); disposeLoadedPreview(currentLoaded); offQuery(); stopSize(); stateBucket.dispose();
+  previewAbort?.abort(); disposeLoadedPreview(currentLoaded); offQuery(); offSettings(); stopSize(); stateBucket.dispose();
   crumbs.dispose(); stageView.dispose(); closeMoreMenu(true);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeyDown);

@@ -100,7 +100,9 @@ export interface ParsedCsv {
 }
 
 /** 轻量 RFC-4180 CSV/TSV 解析（按需只保留前 maxRows 条数据行）。 */
-export function parseCsv(text: string, delimiter = ",", maxRows = CSV_MAX_ROWS): ParsedCsv {
+export function parseCsv(input: string, delimiter = ",", maxRows = CSV_MAX_ROWS): ParsedCsv {
+  // 开头的 BOM 不是第一个表头的一部分（Excel 存的 CSV 都带）
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
   const records: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -135,6 +137,86 @@ export function parseCsv(text: string, delimiter = ",", maxRows = CSV_MAX_ROWS):
   const headers = records[0] ?? [];
   const dataTotal = Math.max(0, total - 1);
   return { headers, rows: records.slice(1, maxRows + 1), totalRows: dataTotal, truncated: dataTotal > maxRows };
+}
+
+/** 表格最多画多少列、一格最多显示多少字：导出的宽表 500 列 × 1000 行就是 50 万个单元格，一格里也可能塞 1 MB */
+export const CSV_MAX_COLS = 200;
+export const CSV_MAX_CELL_CHARS = 400;
+
+export interface CsvTablePlan {
+  headers: string[];
+  rows: string[][];
+  /** 文件里最宽的一行有多少列（headers 可能只是前 CSV_MAX_COLS 列） */
+  totalCols: number;
+}
+
+/**
+ * 把解析出来的 CSV 排成一张列数整齐的表。列数取表头和数据行里最宽的（以前只取表头：没有表头的文件、表头少写一列、
+ * 行尾多一个逗号时，多出来的数据悄悄不见了），缺的表头补成「列 N」；超过 CSV_MAX_COLS 的只留前面那些。
+ */
+export function planCsvTable(parsed: Pick<ParsedCsv, "headers" | "rows">, maxCols = CSV_MAX_COLS): CsvTablePlan {
+  let totalCols = parsed.headers.length;
+  for (const row of parsed.rows) if (row.length > totalCols) totalCols = row.length;
+  const cols = Math.min(totalCols, maxCols);
+  const headers: string[] = [];
+  for (let c = 0; c < cols; c++) headers.push(parsed.headers[c] || `列 ${c + 1}`);
+  const rows = parsed.rows.map((row) => {
+    const out: string[] = [];
+    for (let c = 0; c < cols; c++) out.push(row[c] ?? "");
+    return out;
+  });
+  return { headers, rows, totalCols };
+}
+
+/** 一格里显示的字：太长的截断（full 给悬停提示用，也有上限） */
+export function clipCsvCell(text: string, max = CSV_MAX_CELL_CHARS): { shown: string; full?: string } {
+  if (text.length <= max) return { shown: text };
+  return { shown: `${text.slice(0, max)}…`, full: text.length > max * 10 ? `${text.slice(0, max * 10)}…` : text };
+}
+
+/**
+ * 猜分隔符：.tsv 是制表符；.csv 看第一行（引号外面）——一个逗号都没有、却有分号或制表符的，按那个切
+ * （欧洲区 Excel 导出的是分号，以前整行挤在一列）。
+ */
+export function sniffCsvDelimiter(text: string, ext: string): string {
+  if (ext === ".tsv") return "\t";
+  const counts: Record<string, number> = { ",": 0, ";": 0, "\t": 0 };
+  let inQuotes = false;
+  for (let i = 0; i < text.length && i < 8192; i++) {
+    const ch = text[i] as string;
+    if (ch === "\"") inQuotes = !inQuotes;
+    else if (!inQuotes && (ch === "\n" || ch === "\r")) break;
+    else if (!inQuotes && ch in counts) counts[ch] = (counts[ch] ?? 0) + 1;
+  }
+  if ((counts[","] ?? 0) > 0) return ",";
+  const semi = counts[";"] ?? 0;
+  const tab = counts["\t"] ?? 0;
+  return semi === 0 && tab === 0 ? "," : semi >= tab ? ";" : "\t";
+}
+
+/**
+ * 同时最多跑 max 个：别的排着。Markdown 里一份带上百张截图的文档，以前每张图一画出来就各发一次读取，
+ * 同时上百个调用、上百份 base64。
+ */
+export function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  const next = () => {
+    if (running >= max) return;
+    const start = waiting.shift();
+    if (start) start();
+  };
+  return <T>(task: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      waiting.push(() => {
+        running++;
+        Promise.resolve()
+          .then(task)
+          .then(resolve, reject)
+          .finally(() => { running--; next(); });
+      });
+      next();
+    });
 }
 
 /** 统一文本换行符并预扫描跨行块注释状态与行号位数；超 2 MiB 或 5 万行退回虚拟纯文本。 */

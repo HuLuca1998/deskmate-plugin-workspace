@@ -4,7 +4,12 @@ import {
   clampPopoverLeft,
   classifyTreeItemIcon,
   filterSiblingEntries,
+  clipCsvCell,
+  createLimiter,
+  CSV_MAX_CELL_CHARS,
   MAX_PREVIEW_LINES,
+  planCsvTable,
+  sniffCsvDelimiter,
   parseCsv,
   prepareTextPreview,
   textPreviewBanner,
@@ -80,5 +85,56 @@ describe("files-state 纯逻辑", () => {
     assert.equal(huge.totalLines, MAX_PREVIEW_LINES + 11);
     assert.equal(huge.lineStates.length, MAX_PREVIEW_LINES);
     assert.match(textPreviewBanner({ truncated: false, size: 1, ...huge }) ?? "", /只显示前 1,500,000 行/);
+  });
+
+  it("parseCsv：开头的 BOM 不算进第一个表头", () => {
+    assert.deepEqual(parseCsv("\uFEFFname,qty\n螺丝,3\n").headers, ["name", "qty"]);
+  });
+
+  it("planCsvTable：数据行比表头多出来的列不丢，缺的表头补上；列数有上限", () => {
+    const plan = planCsvTable(parseCsv("a,b\n1,2,3,4\n5\n"));
+    assert.deepEqual(plan.headers, ["a", "b", "列 3", "列 4"]);
+    assert.deepEqual(plan.rows, [["1", "2", "3", "4"], ["5", "", "", ""]]);
+    assert.equal(plan.totalCols, 4);
+    const wide = planCsvTable({ headers: Array.from({ length: 500 }, (_, i) => `h${i}`), rows: [Array.from({ length: 500 }, (_, i) => String(i))] }, 200);
+    assert.deepEqual([wide.headers.length, wide.rows[0]?.length, wide.totalCols], [200, 200, 500]);
+  });
+
+  it("clipCsvCell：太长的格子截断显示，悬停提示也有上限", () => {
+    assert.deepEqual(clipCsvCell("short"), { shown: "short" });
+    const long = clipCsvCell("x".repeat(1000));
+    assert.equal(long.shown.length, CSV_MAX_CELL_CHARS + 1);
+    assert.equal(long.full?.length, 1000);
+    assert.equal(clipCsvCell("x".repeat(1_000_000)).full?.length, CSV_MAX_CELL_CHARS * 10 + 1);
+  });
+
+  it("sniffCsvDelimiter：.tsv 用制表符；.csv 第一行没有逗号却有分号的按分号切，引号里的不算", () => {
+    assert.equal(sniffCsvDelimiter("a,b\n1,2", ".csv"), ",");
+    assert.equal(sniffCsvDelimiter("a;b;c\n1;2;3", ".csv"), ";");
+    assert.equal(sniffCsvDelimiter('"x;y",b\n1,2', ".csv"), ",");
+    assert.equal(sniffCsvDelimiter('"x,y";b\n1;2', ".csv"), ";");
+    assert.equal(sniffCsvDelimiter("a\tb\n1\t2", ".csv"), "\t");
+    assert.equal(sniffCsvDelimiter("single\n1,2;3", ".csv"), ",");
+    assert.equal(sniffCsvDelimiter("a,b", ".tsv"), "\t");
+  });
+
+  it("createLimiter：同时最多跑 N 个，排着的按顺序接上，失败的不卡住后面", async () => {
+    const limit = createLimiter(2);
+    let running = 0;
+    let peak = 0;
+    const order: number[] = [];
+    const job = (id: number, fail = false) => limit(async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      order.push(id);
+      if (fail) throw new Error(`job ${id}`);
+      return id;
+    });
+    const results = await Promise.allSettled([job(1), job(2, true), job(3), job(4), job(5)]);
+    assert.equal(peak, 2);
+    assert.deepEqual(results.map((r) => r.status), ["fulfilled", "rejected", "fulfilled", "fulfilled", "fulfilled"]);
+    assert.deepEqual(order.sort(), [1, 2, 3, 4, 5]);
   });
 });

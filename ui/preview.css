@@ -173,7 +173,29 @@
   display: flex;
   flex-direction: column;
   background: var(--background);
+  position: relative;
+  overflow: hidden;
 }
+/* 读文件慢的时候顶上走一条细进度条（只动 transform）；系统开了「减少动态效果」时是一条静止的线 */
+.preview-pane.is-loading::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 2px;
+  z-index: 5;
+  border-radius: 999px;
+  background: var(--primary);
+  pointer-events: none;
+  animation: preview-loading 1.1s var(--m-ease) infinite;
+}
+@keyframes preview-loading {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+/* 信息卡上的动作（重新读取、用默认应用打开、在访达中显示） */
+.state-actions { display: flex; align-items: center; justify-content: center; gap: 4px; }
 .preview-body {
   flex: 1;
   min-height: 0;
@@ -291,11 +313,14 @@
   border-bottom: 1px solid var(--border-strong);
 }
 .csv-table tbody tr:hover td { background: var(--secondary); }
-.csv-rn { color: var(--muted-foreground); text-align: right !important; width: 42px; user-select: none; }
-.csv-trunc-note {
-  position: sticky; left: 0; padding: 7px 12px; font-size: 11.5px;
-  color: var(--muted-foreground); background: var(--secondary); border-top: 1px solid var(--border);
+/* 行号列横向滚动时留在左边（表头那一格要盖在别的表头上面） */
+.csv-rn {
+  color: var(--muted-foreground); text-align: right !important; width: 42px; user-select: none;
+  position: sticky; left: 0; z-index: 1; background: var(--background);
+  border-right: 1px solid var(--border-strong) !important;
 }
+.csv-table thead th.csv-rn { z-index: 3; background: var(--card); }
+.csv-table tbody tr:hover td.csv-rn { background: var(--card); }
 
 /* —— Markdown 渲染视图 —— */
 .md-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; background: var(--background); }

@@ -17,6 +17,8 @@ import {
   shouldAcceptOpen,
   toggleFollowState,
   rowIndexForPath,
+  LatestOnly,
+  visibleRowsByOffset,
 } from "./open-follow.ts";
 
 describe("跟随状态机与打开队列", () => {
@@ -146,5 +148,30 @@ describe("rowIndexForPath", () => {
     assert.equal(rowIndexForPath(rows, "deep/a/b"), 1);
     assert.equal(rowIndexForPath(rows, "z"), 2);
     assert.equal(rowIndexForPath(rows, "nope"), -1);
+  });
+});
+
+describe("预览里的异步结果与换行模式的可见行", () => {
+  it("LatestOnly：后面又开始画别的，前一次晚到的结果就不算数", () => {
+    const latest = new LatestOnly();
+    const diff = latest.begin();
+    assert.equal(diff(), true);
+    const content = latest.begin();
+    assert.equal(diff(), false, "切回内容之后，晚到的改动不能再画");
+    assert.equal(content(), true);
+  });
+
+  it("visibleRowsByOffset：行高不一样时按每行真实的上下边算，不按固定行高估", () => {
+    // 5 行：高度 20、60、20、100、20（换行后一行占好几行高）
+    const heights = [20, 60, 20, 100, 20];
+    const tops = heights.map((_, i) => heights.slice(0, i).reduce((a, b) => a + b, 0));
+    const edge = (i: number) => ({ top: tops[i]!, bottom: tops[i]! + heights[i]! });
+    assert.deepEqual(visibleRowsByOffset(5, edge, 0, 50), [1, 2]);
+    assert.deepEqual(visibleRowsByOffset(5, edge, 80, 20), [3, 3]);
+    assert.deepEqual(visibleRowsByOffset(5, edge, 90, 100), [3, 4]);
+    assert.deepEqual(visibleRowsByOffset(5, edge, 150, 1000), [4, 5]);
+    // 按固定 20px 估的话，滚到 150 会报成第 8 行往后——根本没有那么多行
+    assert.deepEqual(visibleRowsByOffset(5, edge, 5000, 100), [5, 5]);
+    assert.equal(visibleRowsByOffset(0, edge, 0, 100), undefined);
   });
 });

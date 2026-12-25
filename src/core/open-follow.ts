@@ -140,3 +140,45 @@ export function findCommitByOid(commits: readonly WorkspaceCommit[], oid: string
 export function rowIndexForPath(rows: readonly { path: string; compactPaths?: readonly string[] }[], path: string): number {
   return rows.findIndex((r) => r.path === path || (r.compactPaths?.includes(path) ?? false));
 }
+
+/**
+ * 只认最新的一次。预览里取改动、读提交都是异步的：结果回来时主人可能已经切回「内容」或点了别的文件，
+ * 晚到的那份不能再画上去（以前只看信号有没有被中止，切页签并不中止，晚到的改动会把内容盖掉）。
+ * 每次开始画一样东西调 begin()，拿回来的函数在异步之后问一句「我还是最新的吗」。
+ */
+export class LatestOnly {
+  private seq = 0;
+  begin(): () => boolean {
+    const mine = ++this.seq;
+    return () => mine === this.seq;
+  }
+}
+
+/**
+ * 行高不一样时（自动换行）看得见的是第几行到第几行（从 1 数）。edgeOf 给第 i 行（从 0 数）的上下边，
+ * 各行从上到下排着：二分找第一条下边越过视口顶的、最后一条上边还没到视口底的。
+ * 以前换行模式也按每行 20px 算，一行占了好几行高时，报给 agent 的「主人在看 120–160 行」其实是 40–55 行。
+ */
+export function visibleRowsByOffset(
+  count: number,
+  edgeOf: (index: number) => { top: number; bottom: number },
+  scrollTop: number,
+  viewportHeight: number,
+): [number, number] | undefined {
+  if (count <= 0) return undefined;
+  const firstWhere = (pred: (index: number) => boolean): number => {
+    let lo = 0;
+    let hi = count;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pred(mid)) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+  const top = Math.max(0, scrollTop);
+  const bottom = top + Math.max(1, viewportHeight);
+  const first = Math.min(count - 1, firstWhere((i) => edgeOf(i).bottom > top));
+  const last = Math.max(first, firstWhere((i) => edgeOf(i).top >= bottom) - 1);
+  return [first + 1, last + 1];
+}

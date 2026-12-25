@@ -228,10 +228,19 @@ export class SessionViewHost {
     }).catch(() => {});
   }
 
-  /** 打开目标到同一对话的工作台视图里。 */
-  openInSession(target: OpenTarget): void {
-    if (!this.viewCtx) return;
-    void this.ctx.open(target, { session: this.viewCtx.session }).catch(() => {});
+  /**
+   * 打开目标到同一对话的工作台视图里。宿主没接（没有能开它的视图、拒绝了）回 false——以前整个吞掉，
+   * 点了只是行变高亮、别的什么都不发生；现在由各视图自己说一句。
+   */
+  async openInSession(target: OpenTarget): Promise<boolean> {
+    if (!this.viewCtx) return false;
+    try {
+      await this.ctx.open(target, { session: this.viewCtx.session });
+      return true;
+    } catch (error) {
+      console.warn("[workspace] 没能打开", target, error);
+      return false;
+    }
   }
 
   startWatch(projectId: string, skipInitialResync = false): void {
