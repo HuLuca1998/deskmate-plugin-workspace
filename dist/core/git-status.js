@@ -1,13 +1,21 @@
-import { normalizeRelPath, parentDir } from "./format.js";
+import { normalizeRelPath } from "./format.js";
 const TONE_PRIORITY = { ok: 1, warn: 2, danger: 3 };
 const toneForCode = (c) => c === "A" || c === "?" ? "ok" : c === "D" || c === "U" ? "danger" : "warn";
 const badgeForCode = (c, kind) => kind === "unmerged" ? "U" : kind === "untracked" ? "?" : "AMDRCT".includes(c) && c.length === 1 ? c : "M";
+/**
+ * 一个（已经规范过的）路径的各级父目录，从近到远。按斜杠往前找，不反复跑正则：
+ * 没忽略的 node_modules 能有十万条未跟踪文件，每次刷新每条都要逐层走两遍。
+ */
+function eachAncestor(relPath, visit) {
+    for (let i = relPath.lastIndexOf("/"); i > 0; i = relPath.lastIndexOf("/", i - 1))
+        visit(relPath.slice(0, i));
+}
 function markAncestors(dirtyDirs, relPath, tone) {
-    for (let d = parentDir(relPath); d; d = parentDir(d)) {
+    eachAncestor(relPath, (d) => {
         const prev = dirtyDirs.get(d);
         if (!prev || TONE_PRIORITY[tone] > TONE_PRIORITY[prev])
             dirtyDirs.set(d, tone);
-    }
+    });
 }
 const numstatMap = (list) => new Map((list ?? []).map((i) => [normalizeRelPath(i.path), i]));
 /** 归类 porcelain v2 状态（统一状态字母：M/A/D/R/?/U，忽略无字母）并计算目录脏点与计数。 */
@@ -74,10 +82,8 @@ export function classifyGitStatus(status, opts) {
         for (const item of list)
             unique.add(item.path);
     }
-    for (const rel of unique) {
-        for (let d = parentDir(rel); d; d = parentDir(d))
-            dirtyDirCounts.set(d, (dirtyDirCounts.get(d) ?? 0) + 1);
-    }
+    for (const rel of unique)
+        eachAncestor(rel, (d) => dirtyDirCounts.set(d, (dirtyDirCounts.get(d) ?? 0) + 1));
     return { unmerged, staged, unstaged, untracked, ignoredPaths, fileDecorations, dirtyDirs, dirtyDirCounts, totalChanges: unique.size };
 }
 export const GIT_STATUS_TOPIC = "git-status";

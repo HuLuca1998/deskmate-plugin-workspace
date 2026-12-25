@@ -91,6 +91,32 @@ describe("git-view 纯逻辑", () => {
     assert.deepEqual(runs[1], { worktree: false, shared: true, diff: false });
   });
 
+  it("GitRefreshCoalescer：刷新抛错不变成没人接的拒绝，那一批并回去等下一次一起重试", async () => {
+    const runs: GitRefreshFlags[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let fail = true;
+      const coalescer = new GitRefreshCoalescer(
+        async (flags) => {
+          runs.push({ ...flags });
+          if (fail) { fail = false; throw new Error("boom"); }
+        },
+        { debounceMs: 5, maxWaitMs: 20 },
+      );
+      coalescer.schedule({ worktree: true });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(runs.length, 1, "失败之后不自己空转重试");
+      coalescer.schedule({ shared: true });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.deepEqual(runs[1], { worktree: true, shared: true, diff: false });
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("resolveSelectedDiffTarget 优先保持同路径同分组的旧选中项，否则回退首项", () => {
     const classified = classifyGitStatus({
       branch: { head: "main" },

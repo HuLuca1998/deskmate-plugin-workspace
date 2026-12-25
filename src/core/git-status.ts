@@ -1,5 +1,5 @@
 import type { WorkspaceNumstat, WorkspaceStatus, WorkspaceStatusFile } from "../sdk/deskmate.ts";
-import { normalizeRelPath, parentDir } from "./format.ts";
+import { normalizeRelPath } from "./format.ts";
 
 export type GitTone = "ok" | "warn" | "danger" | "ignored";
 export type ChangeSection = "unmerged" | "staged" | "unstaged" | "untracked";
@@ -43,11 +43,19 @@ const toneForCode = (c: string): Exclude<GitTone, "ignored"> =>
 const badgeForCode = (c: string, kind: WorkspaceStatusFile["kind"]): string =>
   kind === "unmerged" ? "U" : kind === "untracked" ? "?" : "AMDRCT".includes(c) && c.length === 1 ? c : "M";
 
+/**
+ * 一个（已经规范过的）路径的各级父目录，从近到远。按斜杠往前找，不反复跑正则：
+ * 没忽略的 node_modules 能有十万条未跟踪文件，每次刷新每条都要逐层走两遍。
+ */
+function eachAncestor(relPath: string, visit: (dir: string) => void): void {
+  for (let i = relPath.lastIndexOf("/"); i > 0; i = relPath.lastIndexOf("/", i - 1)) visit(relPath.slice(0, i));
+}
+
 function markAncestors(dirtyDirs: Map<string, Exclude<GitTone, "ignored">>, relPath: string, tone: Exclude<GitTone, "ignored">): void {
-  for (let d = parentDir(relPath); d; d = parentDir(d)) {
+  eachAncestor(relPath, (d) => {
     const prev = dirtyDirs.get(d);
     if (!prev || TONE_PRIORITY[tone] > TONE_PRIORITY[prev]) dirtyDirs.set(d, tone);
-  }
+  });
 }
 
 const numstatMap = (list?: readonly WorkspaceNumstat[]) =>
@@ -118,9 +126,7 @@ export function classifyGitStatus(
     list.sort(byPath);
     for (const item of list) unique.add(item.path);
   }
-  for (const rel of unique) {
-    for (let d = parentDir(rel); d; d = parentDir(d)) dirtyDirCounts.set(d, (dirtyDirCounts.get(d) ?? 0) + 1);
-  }
+  for (const rel of unique) eachAncestor(rel, (d) => dirtyDirCounts.set(d, (dirtyDirCounts.get(d) ?? 0) + 1));
   return { unmerged, staged, unstaged, untracked, ignoredPaths, fileDecorations, dirtyDirs, dirtyDirCounts, totalChanges: unique.size };
 }
 

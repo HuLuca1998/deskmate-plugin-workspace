@@ -75,7 +75,9 @@ export function toggleRefNode(expanded, row) {
     if (row.kind !== "section" && row.kind !== "folder")
         return false;
     const ids = row.kind === "folder" && row.compactIds?.length ? row.compactIds : [row.id];
-    const isOpen = expanded.has(row.id);
+    // 和画的时候一个口径：整条链都展开着才算开着。只看链尾的话，存下来的展开状态里只剩链尾时
+    // 行画成收起、点一下却被当成展开着去收，要点第二下才开
+    const isOpen = ids.every((id) => expanded.has(id));
     if (isOpen) {
         for (const id of ids)
             expanded.delete(id);

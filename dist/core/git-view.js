@@ -76,12 +76,23 @@ export class GitRefreshCoalescer {
         const batch = this.pending;
         this.pending = { worktree: false, shared: false, diff: false };
         this.running = true;
+        let ok = true;
         try {
             await this.run(batch);
         }
+        catch {
+            // 这一轮没刷成：把它要刷的并回去，下一次有失效标记来时一起重试（flush 是 void 调的，抛出去没人接，这一批也就丢了）。
+            // 不马上自己重排，免得一直失败时空转
+            ok = false;
+            this.pending = {
+                worktree: this.pending.worktree || batch.worktree,
+                shared: this.pending.shared || batch.shared,
+                diff: this.pending.diff || batch.diff,
+            };
+        }
         finally {
             this.running = false;
-            if (this.hasPending())
+            if (ok && this.hasPending())
                 this.schedule({});
         }
     }

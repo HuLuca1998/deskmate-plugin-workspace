@@ -85,6 +85,17 @@ describe("Git 引用树（照 GoLand：HEAD 行、↙/↗ 计数、远程默认�
     assert.equal(step3.rows.some((r) => r.kind === "branch" && r.fullName === "origin/feat/a"), false);
   });
 
+  it("toggleRefNode 和画的时候一个口径：展开状态里只剩链尾（行画成收起）时，点一下就是展开", () => {
+    const refs: WorkspaceRef[] = [mkRef("main", { current: true }), mkRef("origin/feat/a", { remote: true }), mkRef("origin/feat/b", { remote: true })];
+    // 存下来的状态里只有链尾 remote:origin/feat，没有 remote:origin
+    const expanded = new Set<string>([SECTION_IDS.remote, "remote:origin/feat"]);
+    const folder = flattenRefTree({ refs, worktrees: [], stashes: [], expanded }).rows.find((r) => r.kind === "folder");
+    assert.ok(folder && folder.kind === "folder");
+    assert.equal(folder.expanded, false);
+    assert.equal(toggleRefNode(expanded, folder), true);
+    assert.ok(flattenRefTree({ refs, worktrees: [], stashes: [], expanded }).rows.some((r) => r.kind === "branch" && r.fullName === "origin/feat/a"));
+  });
+
   it("筛选自动展开命中路径并返回准确的 matchedItems / totalItems，且不破坏原 expanded 集合", () => {
     const refs: WorkspaceRef[] = [
       mkRef("main", { current: true }),
