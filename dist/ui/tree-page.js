@@ -83,7 +83,11 @@ const treeView = new FileTreeView({
     onOpenDefault: (relPath) => {
         if (!host.project)
             return;
-        void workspace.openDefault(host.project, relPath).catch((err) => {
+        void workspace.openDefault(host.project, relPath).then((res) => {
+            // 终端脚本、应用包这类「打开就是运行」的，后台没有打开，只在访达里选中了
+            if (res.revealed)
+                treeView.showNotice(`${baseName(relPath)} 打开就会运行，没有直接打开，已在访达中选中`);
+        }).catch((err) => {
             console.error("[workspace/tree] openDefault failed", err);
             treeView.showNotice(`没能打开 ${baseName(relPath)}`);
         });

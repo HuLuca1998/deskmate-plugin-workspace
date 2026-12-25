@@ -140,7 +140,8 @@ export interface WorkspaceApi {
   stat(project: string, paths: string[]): Promise<WorkspaceStat[]>;
   read(project: string, path: string, opts?: { maxBytes?: number }): Promise<WorkspaceText>;
   contentUrl(project: string, path: string): Promise<string>;
-  openDefault(project: string, path: string): Promise<{ path: string }>;
+  /** revealed：这个文件「打开」就是运行它（终端脚本、应用包……），后台没有打开，改成在访达里选中 */
+  openDefault(project: string, path: string): Promise<{ path: string; revealed?: boolean }>;
   reveal(project: string, path: string): Promise<{ path: string }>;
   /**
    * 看着项目的变化：页面看得见时每隔 intervalMs（默认 1.5 秒）调一次便宜的 workspace.changes，变了才回调；
