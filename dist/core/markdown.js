@@ -2,6 +2,31 @@
 import { fileExt, normalizeRelPath, parentDir } from "./format.js";
 export const MD_MAX_BYTES = 2 * 1024 * 1024;
 export const MD_MAX_LINES = 50_000;
+/** 一串行内节点里的字（链接、强调套几层都取到底；图片取替代文字） */
+export function inlineText(nodes) {
+    let out = "";
+    for (const n of nodes)
+        out += "text" in n ? n.text : n.type === "image" ? n.alt : inlineText(n.children);
+    return out;
+}
+/** 标题的锚点名（和 GitHub 一个算法：小写、去标点、空白变连字符）。counts 记着这篇文档里用过的：重名的后面加 -1、-2 */
+export function headingAnchor(nodes, counts) {
+    const slug = inlineText(nodes).trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
+    if (!slug)
+        return "";
+    const seen = counts.get(slug) ?? 0;
+    counts.set(slug, seen + 1);
+    return seen === 0 ? slug : `${slug}-${seen}`;
+}
+/** 链接里的 #锚点 → 拿去找标题的名字：先解码（`#%E5%AE%89%E8%A3%85`），再小写 */
+export function anchorTarget(id) {
+    let decoded = id;
+    try {
+        decoded = decodeURIComponent(id);
+    }
+    catch { /* 不是合法的转义就按原样找 */ }
+    return decoded.toLowerCase();
+}
 const MD_EXTS = new Set([".md", ".mdx", ".markdown"]);
 export const isMarkdownFile = (relPath) => MD_EXTS.has(fileExt(relPath));
 export const exceedsRichPreviewLimit = (lines, bytes) => lines > MD_MAX_LINES || (bytes !== undefined && bytes > MD_MAX_BYTES);

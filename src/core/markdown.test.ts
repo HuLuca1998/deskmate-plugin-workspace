@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { resolveFenceLanguage } from "./highlight.ts";
 import {
+  anchorTarget,
   exceedsRichPreviewLimit,
+  headingAnchor,
+  inlineText,
   isMarkdownFile,
   MD_MAX_BYTES,
   MD_MAX_LINES,
@@ -192,5 +195,24 @@ describe("Markdown：仓库里的文件不可信，怪输入不能卡住、不�
   it("javascript:、data:、file:// 这类地址一律算外链（界面不给点），不当成项目里的文件", () => {
     for (const href of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd", "blob:https://x/y", "//evil.example/x", "about:blank"])
       assert.equal(resolveMdHref("docs/a.md", href).kind, "external", href);
+  });
+});
+
+describe("Markdown 标题锚点", () => {
+  it("重名的标题各有各的锚点；强调、链接套几层都取得到字；链接里转义过的锚点先解码", () => {
+    const counts = new Map<string, number>();
+    const h = (md: string) => {
+      const b = parseMarkdown(md)[0];
+      return b?.type === "heading" ? headingAnchor(b.inlines, counts) : null;
+    };
+    assert.equal(h("# 安装"), "安装");
+    assert.equal(h("## 安装"), "安装-1");
+    assert.equal(h("## 安装"), "安装-2");
+    assert.equal(h("# **_粗斜_** 和 [链接 `x`](a.md)"), "粗斜-和-链接-x");
+    assert.equal(h("# Hello, World!"), "hello-world");
+    assert.equal(inlineText(parseInline("a **b _c_** ![图](x.png)")), "a b c 图");
+    assert.equal(anchorTarget("%E5%AE%89%E8%A3%85"), "安装");
+    assert.equal(anchorTarget("Hello-World"), "hello-world");
+    assert.equal(anchorTarget("%E5%AE"), "%e5%ae", "不是合法的转义就按原样找");
   });
 });

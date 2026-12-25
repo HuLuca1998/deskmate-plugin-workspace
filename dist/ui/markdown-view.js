@@ -1,14 +1,37 @@
 /** 零依赖 Markdown DOM 渲染器（纯 createElement / createTextNode，零 innerHTML）。 */
+import { createLimiter } from "../core/files-state.js";
 import { computeLineStates, resolveFenceLanguage, tokenizeLine } from "../core/highlight.js";
-import { parseMarkdown, resolveMdHref } from "../core/markdown.js";
+import { anchorTarget, headingAnchor, parseMarkdown, resolveMdHref } from "../core/markdown.js";
 import { el } from "./icons.js";
-const slugify = (nodes) => nodes
-    .map((n) => ("text" in n ? n.text : n.type === "image" ? n.alt : n.children.map((c) => ("text" in c ? c.text : "")).join("")))
-    .join("")
-    .trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
+/** 一篇文档里同时最多读几张图 */
+const IMAGE_CONCURRENCY = 4;
 export function buildMarkdownDocument(opts) {
     const article = el("article", "md-doc");
     const headingIds = new Map();
+    const anchorCounts = new Map();
+    // 图片：同一张只读一次（文档里重复二十次的徽章以前读二十次），同时最多读 IMAGE_CONCURRENCY 张
+    // （带上百张截图的文档以前一打开就是上百个调用、上百份 base64）。读到的地址在这份文档关掉时一起收回
+    const limitImages = createLimiter(IMAGE_CONCURRENCY);
+    const imageUrls = new Map();
+    const imageUrl = (relPath) => {
+        let pending = imageUrls.get(relPath);
+        if (!pending) {
+            pending = limitImages(() => {
+                if (opts.signal.aborted)
+                    throw new Error("aborted");
+                return opts.resolveImageUrl(relPath);
+            });
+            imageUrls.set(relPath, pending);
+            pending.then((url) => {
+                const release = () => URL.revokeObjectURL(url);
+                if (opts.signal.aborted)
+                    release();
+                else
+                    opts.signal.addEventListener("abort", release, { once: true });
+            }, () => { });
+        }
+        return pending;
+    };
     const appendInlines = (parent, inlines) => {
         for (const node of inlines) {
             if (node.type === "text") {
@@ -43,8 +66,13 @@ export function buildMarkdownDocument(opts) {
                     btn.addEventListener("click", () => {
                         if (r.kind === "internal")
                             opts.onOpenInternalFile(r.path, r.line);
-                        else
-                            headingIds.get(r.id.toLowerCase())?.scrollIntoView({ block: "start" });
+                        else {
+                            const target = headingIds.get(anchorTarget(r.id));
+                            if (target)
+                                target.scrollIntoView({ block: "start" });
+                            else
+                                btn.title = `#${r.id}（这篇文档里没有这个标题）`;
+                        }
                     });
                     parent.appendChild(btn);
                 }
@@ -64,14 +92,9 @@ export function buildMarkdownDocument(opts) {
                         fig.replaceChildren(el("span", "md-ext-img mono", `[图片无法加载: ${r.path}]`));
                 };
                 img.addEventListener("error", failed, { once: true });
-                void opts.resolveImageUrl(r.path).then((url) => {
-                    const release = () => URL.revokeObjectURL(url);
-                    if (opts.signal.aborted) {
-                        release();
-                        return;
-                    }
-                    opts.signal.addEventListener("abort", release, { once: true });
-                    img.src = url;
+                void imageUrl(r.path).then((url) => {
+                    if (!opts.signal.aborted)
+                        img.src = url;
                 }).catch(failed);
                 fig.appendChild(img);
                 parent.appendChild(fig);
@@ -108,9 +131,10 @@ export function buildMarkdownDocument(opts) {
             if (block.type === "heading") {
                 const h = el(`h${block.level}`, `md-h md-h${block.level}`);
                 appendInlines(h, block.inlines);
-                const slug = slugify(block.inlines);
-                if (slug && !headingIds.has(slug))
-                    headingIds.set(slug, h);
+                // 重名的标题后面带 -1、-2（和 GitHub 一样），各自都跳得到
+                const anchor = headingAnchor(block.inlines, anchorCounts);
+                if (anchor)
+                    headingIds.set(anchor, h);
                 parent.appendChild(h);
             }
             else if (block.type === "paragraph") {
@@ -137,6 +161,8 @@ export function buildMarkdownDocument(opts) {
                     const li = el("li", item.checked !== null ? "md-li is-task" : "md-li");
                     if (item.checked !== null) {
                         const box = el("span", `md-task-box${item.checked ? " is-checked" : ""}`, item.checked ? "✓" : "");
+                        // 没有角色的 span 读屏软件不念它的标签
+                        box.setAttribute("role", "img");
                         box.setAttribute("aria-label", item.checked ? "已完成" : "未完成");
                         li.appendChild(box);
                     }
