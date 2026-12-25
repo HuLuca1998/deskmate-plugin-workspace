@@ -134,6 +134,8 @@ const host = new SessionViewHost({
     if (!keepSelection) {
       treeStore.reset();
       filterQuery = "";
+      found = null;
+      findSeq++;
       preFilterSnapshot = null;
       treeView.clearFilter(false);
       restoreDirs = initialRestoredState?.expanded ?? [];
@@ -171,6 +173,8 @@ const host = new SessionViewHost({
     ignoreRules = gitignoreRes && !gitignoreRes.binary ? parseGitIgnore(gitignoreRes.text) : [];
     treeStore.setIgnoreRules(ignoreRules);
     rebuildRows(keepSelection);
+    // 刷新时筛选框里还有字：文件可能有增删，重找一遍
+    if (filterQuery.trim()) void runFind();
 
     // 错峰拉取 git status（70ms），若同会话 Git 视图已广播则直接复用
     void host.requestGitStatus(70);
