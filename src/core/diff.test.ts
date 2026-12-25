@@ -108,3 +108,27 @@ describe("parseUnifiedDiff 解析与行内高亮", () => {
     assert.deepEqual(fallback.rows.map((r) => r.kind), ["ctx", "hunk", "del", "meta", "add", "hunk"]);
   });
 });
+
+describe("行内高亮与冲突标记的边角", () => {
+  it("emoji 换成另一个 emoji：不从中间劈开（以前会画成两个乱码）", () => {
+    const spans = computeInlineSpans("ok 😀 done", "ok 😁 done");
+    assert.ok(spans);
+    assert.deepEqual(spans.oldSpans, [{ text: "ok ", changed: false }, { text: "😀", changed: true }, { text: " done", changed: false }]);
+    assert.deepEqual(spans.newSpans.map((s) => s.text), ["ok ", "😁", " done"]);
+    // 前半个不同、后半个相同的两个字符：公共后缀也不能从后半个开始
+    const tail = computeInlineSpans("abcdef \u{1F600}", "abcdef \u{1FA00}");
+    assert.ok(tail);
+    // 每一段都是完整的字符：没有落单的半个（落单的那半个编成 UTF-8 再解回来会变成 �）
+    for (const span of [...tail.oldSpans, ...tail.newSpans])
+      assert.equal(new TextDecoder().decode(new TextEncoder().encode(span.text)), span.text, JSON.stringify(span.text));
+  });
+
+  it("冲突标记要一字不差：正文里七个等号开头的一行不提前翻到对方；diff3 的基线段不算进我方", () => {
+    const text = ["<<<<<<< HEAD", "Title", "========= underline", "||||||| base", "old title", "=======", "Theirs", ">>>>>>> feature", "after"].join("\n");
+    const parsed = buildConflictDiff(text);
+    assert.deepEqual(parsed.rows.map((r) => r.kind), ["hunk", "del", "del", "meta", "ctx", "meta", "add", "hunk", "ctx"]);
+    assert.deepEqual([parsed.deletions, parsed.additions, parsed.hunks], [2, 1, 1]);
+    // 不在冲突块里的 ======= 就是普通一行
+    assert.deepEqual(buildConflictDiff("a\n=======\nb").rows.map((r) => r.kind), ["ctx", "ctx", "ctx"]);
+  });
+});

@@ -15,6 +15,14 @@ export function computeInlineSpans(oldText, newText) {
     let suf = 0;
     while (suf < minLen - pre && oldText.charCodeAt(oldText.length - 1 - suf) === newText.charCodeAt(newText.length - 1 - suf))
         suf++;
+    // 别把一个 emoji 从中间劈开（一个字符占两个码元）：公共前缀停在前半个后面、公共后缀从后半个开始的，各退一格。
+    // 不退的话「😀 换成 😁」会画成两个 �
+    const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+    const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
+    if (pre > 0 && isHigh(oldText.charCodeAt(pre - 1)))
+        pre--;
+    if (suf > 0 && isLow(oldText.charCodeAt(oldText.length - suf)))
+        suf--;
     if (pre + suf === 0 || (pre + suf) / maxLen < 0.25)
         return null;
     const build = (s) => {
@@ -128,7 +136,14 @@ export function buildUntrackedDiff(text) {
     lines.forEach((t, i) => rows.push({ kind: "add", oldLine: null, newLine: i + 1, text: t }));
     return { binary: false, empty: false, additions: lines.length, deletions: 0, hunks: 1, rows };
 }
-/** 为合并冲突文件构造带冲突标记高亮的视图。 */
+const CONFLICT_OURS_RE = /^<{7}(?: |$)/;
+const CONFLICT_BASE_RE = /^\|{7}(?: |$)/;
+const CONFLICT_SPLIT_RE = /^={7}$/;
+const CONFLICT_THEIRS_RE = /^>{7}(?: |$)/;
+/**
+ * 为合并冲突文件构造带冲突标记高亮的视图。标记行要一字不差才算（正文里以七个等号开头的一行——
+ * RST / Markdown 的下划线标题——不会提前翻到「对方」）；diff3 风格多出来的 `|||||||` 基线段按没改动的行显示，不算进「我方」。
+ */
 export function buildConflictDiff(text) {
     if (!text)
         return { ...EMPTY_DIFF };
@@ -138,16 +153,20 @@ export function buildConflictDiff(text) {
     const rows = [];
     let mode = "ctx", additions = 0, deletions = 0, hunks = 0;
     lines.forEach((line, i) => {
-        if (line.startsWith("<<<<<<<")) {
+        if (mode === "ctx" && CONFLICT_OURS_RE.test(line)) {
             mode = "ours";
             hunks++;
             rows.push({ kind: "hunk", oldLine: null, newLine: i + 1, text: line });
         }
-        else if (line.startsWith("=======") && mode === "ours") {
+        else if (mode === "ours" && CONFLICT_BASE_RE.test(line)) {
+            mode = "base";
+            rows.push({ kind: "meta", oldLine: null, newLine: i + 1, text: line });
+        }
+        else if ((mode === "ours" || mode === "base") && CONFLICT_SPLIT_RE.test(line)) {
             mode = "theirs";
             rows.push({ kind: "meta", oldLine: null, newLine: i + 1, text: line });
         }
-        else if (line.startsWith(">>>>>>>") && mode !== "ctx") {
+        else if (mode !== "ctx" && CONFLICT_THEIRS_RE.test(line)) {
             mode = "ctx";
             rows.push({ kind: "hunk", oldLine: null, newLine: i + 1, text: line });
         }
