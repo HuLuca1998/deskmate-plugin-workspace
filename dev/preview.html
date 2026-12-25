@@ -299,7 +299,15 @@
       const visListeners = new Set();
       // 插件接口 3.0：页面看得见时定时调 workspace.changes；这里把要「变了」的排队，下一次查时交出去
       const watchListeners = new Map();
-      const callCounts = { list: 0, read: 0, status: 0, log: 0, refs: 0, diff: 0, commit: 0, commitFiles: 0, update: 0, push: 0 };
+      const callCounts = { list: 0, read: 0, content: 0, status: 0, log: 0, refs: 0, diff: 0, commit: 0, commitFiles: 0, update: 0, push: 0 };
+      // ?slow=git.diff:400,workspace.read:300 让某几条命令慢下来（验证加载态、晚到的结果）；脚本也可以随时改这张表
+      const slowMs = Object.fromEntries((params.get("slow") || "").split(",").filter(Boolean).map((pair) => {
+        const at = pair.lastIndexOf(":");
+        return [pair.slice(0, at), Number(pair.slice(at + 1)) || 0];
+      }));
+      window.__DESKMATE_DEV_SLOW__ = slowMs;
+      // 页面经 ctx.open 发出去的每一次「打开」，给脚本核对
+      window.__DESKMATE_DEV_OPENS__ = [];
 
       function apiErr(code, message, paramsObj) {
         const err = new Error(message);
@@ -374,6 +382,10 @@
           apiVersion: "2.0.0",
           view: { id: currentView, session: sessionId, project: projectId },
           async open(target, opts = {}) {
+            window.__DESKMATE_DEV_OPENS__.push(target);
+            if (failMode === "ctxopen") throw apiErr(40001, "err.validation.invalid");
+            // 文件夹归文件树：这个仿真一次只开一个视图，记下来就行
+            if (target.kind === "folder" && currentView !== "tree") return target;
             dispatchOpen({ target, source: opts.source === "follow" ? "follow" : "user" });
             return target;
           },
@@ -425,14 +437,17 @@
               const f = fixture.files[p];
               if (f) {
                 if (f.binary) return { binary: true, size: f.size };
-                return { binary: false, size: f.size, text: f.text || "", truncated: Boolean(f.truncated) };
+                return { binary: false, size: f.size, text: f.text || "", truncated: Boolean(f.truncated), ...(f.encoding ? { encoding: f.encoding } : {}) };
               }
+              // 读的是文件夹：和真后台一样回「不是普通文件」
+              if (fixture.listings[p]) throw apiErr(42204, "err.workspace.notFile", { path: p });
               if (hasFixtureEntry(p)) {
                 return { binary: false, size: 92, text: `// 夹具未收录全文：${p}\n`, truncated: false };
               }
               throw apiErr(40408, "err.workspace.notFound", { path: p });
             },
             content(project, p) {
+              callCounts.content++;
               const file = fixture.files[p];
               if (file?.content) return file.content;
               const parsed = /^data:([^;]+);base64,(.+)$/.exec(file?.dataUrl || "");
@@ -536,6 +551,8 @@
           "workspace.openDefault": (r) => {
             if (failMode === "open") throw apiErr(40408, "err.workspace.notFound", { path: r.path });
             window.__DESKMATE_DEV_SYSTEM_OPEN__ = { mode: "default", path: r.path };
+            // 和真后台一样：打开就是运行的（终端脚本之类）只在访达里选中
+            return /\.(command|app|tool)$/i.test(r.path) ? { path: r.path, revealed: true } : { path: r.path };
           },
           "workspace.reveal": (r) => {
             if (failMode === "open") throw apiErr(40408, "err.workspace.notFound", { path: r.path });
@@ -573,6 +590,8 @@
           ...page,
           async call(method, params) {
             try {
+              const wait = Number(slowMs[method]) || 0;
+              if (wait > 0) await new Promise((r) => setTimeout(r, wait));
               return await handlers[method](params);
             } catch (err) {
               return { workspaceError: { code: err.code ?? 50000, message: err.message, params: err.params } };
