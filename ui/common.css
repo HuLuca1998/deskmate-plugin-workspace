@@ -18,6 +18,10 @@
   --m-ease: var(--ease-out-soft, cubic-bezier(0.2, 0.8, 0.2, 1));
   --m-ease-pop: var(--ease-pop, cubic-bezier(0.2, 0.9, 0.25, 1.06));
 
+  /* 强调色当文字、图标用时走这个：--primary 是给实心按钮的，宿主只保证它对底色 ≥ 3:1——绿、橙、玫红的浅色主题下
+     拿它当字只有 3.0～4.3:1（提交短哈希、分支牌、Markdown 链接、关键字这些小字）；--primary-text 才保证 ≥ 4.5:1。
+     老宿主没有 --primary-text 时退回 --primary */
+  --primary-ink: var(--primary-text, var(--primary));
   /* 语义柔底、描边与高对比字色（混入 --foreground 确保深浅主题下对比度 ≥ 5:1） */
   --ok-ink: color-mix(in srgb, var(--ok) 74%, var(--foreground));
   --warn-ink: color-mix(in srgb, var(--warn) 74%, var(--foreground));
@@ -133,7 +137,7 @@ html, body {
 .ibtn:active:not(:disabled) { transform: scale(0.92); }
 .ibtn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .ibtn:disabled { opacity: 0.36; cursor: default; }
-.ibtn.is-on { background: var(--primary-soft); color: var(--primary); }
+.ibtn.is-on { background: var(--primary-soft); color: var(--primary-ink); }
 .ibtn.is-paused {
   background: var(--warn-soft);
   border-color: var(--warn-border);
@@ -181,9 +185,9 @@ html, body {
 }
 .menu-item:hover { background: var(--secondary); }
 .menu-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.menu-item.is-active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.menu-item.is-active { background: var(--primary-soft); color: var(--primary-ink); font-weight: 600; }
 .menu-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menu-item-check { color: var(--primary); flex-shrink: 0; }
+.menu-item-check { color: var(--primary-ink); flex-shrink: 0; }
 .menu-sep { height: 1px; background: var(--border); margin: 3px 4px; }
 .menu-note { font-size: 11px; color: var(--muted-foreground); padding: 4px 8px; }
 
@@ -294,7 +298,7 @@ html, body {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
-.state-badge.is-accent { background: var(--primary-soft); color: var(--primary); }
+.state-badge.is-accent { background: var(--primary-soft); color: var(--primary-ink); }
 .state-badge.is-warn { background: var(--warn-soft); color: var(--warn); }
 .state-badge.is-danger { background: var(--danger-soft); color: var(--destructive); }
 
@@ -365,17 +369,18 @@ html, body {
   display: flex; align-items: baseline; line-height: 22px; font-size: 12px;
   white-space: pre; min-width: max-content;
 }
-.diff-row.is-hunk { background: var(--primary-soft); color: var(--primary); padding: 0 12px; font-size: 11px; font-weight: 500; }
+/* 改动的颜色用宿主给的那一套（和对话里的 diff 一样）；老宿主没有这些变量时退回本地混出来的 */
+.diff-row.is-hunk { background: var(--diff-hunk-bg, var(--primary-soft)); color: var(--diff-rename, var(--primary-ink)); padding: 0 12px; font-size: 11px; font-weight: 500; }
 .diff-row.is-meta { background: var(--secondary); color: var(--muted-foreground); padding: 0 12px; font-size: 11px; font-style: italic; }
-.diff-row.is-add { background: var(--ok-soft); }
-.diff-row.is-del { background: var(--danger-soft); }
+.diff-row.is-add { background: var(--diff-add-bg, var(--ok-soft)); }
+.diff-row.is-del { background: var(--diff-del-bg, var(--danger-soft)); }
 .diff-ln { width: 38px; text-align: right; padding-right: 8px; color: var(--muted-foreground); font-size: 11px; flex-shrink: 0; user-select: none; }
 .diff-sign { width: 18px; text-align: center; font-weight: 700; flex-shrink: 0; user-select: none; }
-.diff-row.is-add .diff-sign { color: var(--ok-ink, var(--ok)); }
-.diff-row.is-del .diff-sign { color: var(--danger-ink, var(--destructive)); }
+.diff-row.is-add .diff-sign { color: var(--diff-add, var(--ok-ink, var(--ok))); }
+.diff-row.is-del .diff-sign { color: var(--diff-del, var(--danger-ink, var(--destructive))); }
 .diff-code { padding-right: 16px; color: var(--foreground); tab-size: 2; user-select: text; }
-.d-hi-add { background: var(--ok-strong); border-radius: 3px; padding: 1px 0; }
-.d-hi-del { background: var(--danger-strong); border-radius: 3px; padding: 1px 0; }
+.d-hi-add { background: var(--diff-add-strong, var(--ok-strong)); border-radius: 3px; padding: 1px 0; }
+.d-hi-del { background: var(--diff-del-strong, var(--danger-strong)); border-radius: 3px; padding: 1px 0; }
 
 /* 细滚动条 */
 ::-webkit-scrollbar { width: 7px; height: 7px; }

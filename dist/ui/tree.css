@@ -66,7 +66,8 @@
   border-radius: 2px;
   background: var(--primary);
 }
-.tree-row.is-ignored { color: var(--muted-foreground); opacity: 0.72; }
+/* 被忽略的文件：次要色 + 斜体。以前还再乘 0.72 的透明度——次要色本身只保证 4.5:1，再打七折就不到了 */
+.tree-row.is-ignored { color: var(--muted-foreground); font-style: italic; }
 .tree-row.is-notice {
   cursor: default;
   color: var(--muted-foreground);
@@ -125,7 +126,7 @@
 .tree-chev.is-open { transform: rotate(90deg); }
 .tree-chev-pad { width: 12px; flex-shrink: 0; }
 .tree-ic { color: var(--muted-foreground); flex-shrink: 0; }
-.tree-ic.is-dir { color: var(--primary); }
+.tree-ic.is-dir { color: var(--primary-ink); }
 
 /* 响应式中间截断文件名：head 弹性省略、tail 固定保留扩展名 */
 .tree-name {
