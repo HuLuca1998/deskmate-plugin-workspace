@@ -89,6 +89,41 @@ describe("session-state 持久化 LRU 与跨视图消息校验", () => {
   });
 });
 
+it("广播来的 git 状态逐项看：坏的文件条目丢掉，分支字段按类型取（旧版页面发来的也不会让归类抛错）", () => {
+  const status = {
+    branch: { head: "main", oid: 42, ahead: "3", behind: 1, upstream: "" },
+    files: [
+      { path: "a.ts", x: "M", y: ".", kind: "changed" },
+      { x: "M", y: ".", kind: "changed" },
+      { path: "b.ts", x: "M", y: ".", kind: "weird" },
+      null,
+      "junk",
+      { path: "new.ts", origPath: "old.ts", x: "R", y: ".", kind: "renamed" },
+      { path: "c.ts", origPath: 7, x: "?", y: "?", kind: "untracked" },
+    ],
+  };
+  const parsed = parseSessionGitStatus({ session: "mine", project: "p1", status }, "mine", "p1");
+  assert.deepEqual(parsed?.status, {
+    branch: { head: "main", behind: 1 },
+    files: [
+      { path: "a.ts", x: "M", y: ".", kind: "changed" },
+      { path: "new.ts", origPath: "old.ts", x: "R", y: ".", kind: "renamed" },
+    ],
+  });
+  // 全都合格时原样用，不白拷一份
+  const good = { branch: { head: "main" }, files: [{ path: "a.ts", x: "M", y: ".", kind: "changed" }] };
+  assert.equal(parseSessionGitStatus({ session: "mine", project: "p1", status: good }, "mine", "p1")?.status.files, good.files);
+});
+
+it("存盘的展开目录：太长的路径不存；名叫 __proto__ 的桶不收", () => {
+  const long = "d/".repeat(600);
+  assert.deepEqual(parseTreeSessionState({ expanded: ["src", long, "docs"] }).expanded, ["src", "docs"]);
+  const raw = JSON.parse('{"__proto__": {"updatedAt": 1, "data": {}}, "s1": {"updatedAt": 2, "data": {"expanded": []}}}') as unknown;
+  const next = writeLruEntry(raw, "s2", parseTreeSessionState({}), parseTreeSessionState, 3);
+  assert.deepEqual(Object.keys(next).sort(), ["s1", "s2"]);
+  assert.equal(Object.getPrototypeOf(next), Object.prototype, "不能把存盘里的东西接到原型上");
+});
+
 it("存盘的键都合宿主 data 的规矩（不许冒号，宿主 server/src/modules/plugins/state.ts）", () => {
   const HOST_DATA_KEY = /^[A-Za-z0-9_.-]{1,64}$/;
   for (const k of [TREE_VIEW_STATE_KEY, PREVIEW_VIEW_STATE_KEY, GIT_VIEW_STATE_KEY, GIT_REF_EXPANDED_KEY])

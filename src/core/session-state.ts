@@ -2,7 +2,7 @@
  * 会话级视图状态存储（LRU 最多 50 个对话）与同会话跨视图广播协议解析（纯函数，无 DOM 依赖）。
  * 所有来自 ctx.data 与 ctx.onMessage 的数据均按 unknown 逐项校验，绝不信任外来的形状。
  */
-import type { OpenEvent, WorkspaceStatus } from "../sdk/deskmate.ts";
+import type { OpenEvent, WorkspaceStatus, WorkspaceStatusFile } from "../sdk/deskmate.ts";
 import { normalizeRelPath } from "./format.ts";
 
 export const MAX_PERSISTED_SESSIONS = 50;
@@ -50,22 +50,25 @@ export function writeLruEntry<T>(
   const entries: [string, LruEntry<T>][] = [];
   if (raw && typeof raw === "object") {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (!k || k === key || !v || typeof v !== "object") continue;
+      if (!k || k === key || k === "__proto__" || !v || typeof v !== "object") continue;
       const rec = v as Record<string, unknown>;
       const ts = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
       entries.push([k, { updatedAt: ts, data: parse(rec.data) }]);
     }
   }
-  entries.push([key, { updatedAt: nowMs, data }]);
+  if (key !== "__proto__") entries.push([key, { updatedAt: nowMs, data }]);
   entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
   const out: Record<string, LruEntry<T>> = {};
   for (const [k, v] of entries.slice(0, Math.max(1, limit))) out[k] = v;
   return out;
 }
 
+/** 存盘的一条路径、引用名最长多少：再长的不存（50 个对话 × 几百条，攒多了会顶到插件数据的配额） */
+const MAX_STORED_STRING = 1024;
+
 const cleanStrList = (v: unknown, max: number): string[] =>
   Array.isArray(v)
-    ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, max)
+    ? v.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= MAX_STORED_STRING).slice(0, max)
     : [];
 
 const cleanNum = (v: unknown): number | undefined =>
@@ -202,11 +205,43 @@ export interface GitStatusBroadcast {
   status: WorkspaceStatus;
 }
 
+const STATUS_KINDS: ReadonlySet<string> = new Set(["changed", "renamed", "unmerged", "untracked", "ignored"]);
+
+function isStatusFile(raw: unknown): raw is WorkspaceStatusFile {
+  if (!raw || typeof raw !== "object") return false;
+  const f = raw as Record<string, unknown>;
+  return (
+    typeof f.path === "string" && f.path.length > 0 && typeof f.x === "string" && typeof f.y === "string" &&
+    typeof f.kind === "string" && STATUS_KINDS.has(f.kind) && (f.origPath === undefined || typeof f.origPath === "string")
+  );
+}
+
+/**
+ * 别的视图广播来的 git 状态。发的可能是热更新前还开着的旧版页面，字段对不上：
+ * 分支的每一项按类型取，文件一条一条看，不合格的丢掉（以前只看了外壳，里面混进一条没有 path 的，
+ * 归类时对 undefined 调 replace 直接抛错，这个视图的状态刷新就断了）。
+ */
 export function parseSessionGitStatus(raw: unknown, mySession: string, myProject: string): GitStatusBroadcast | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   if (o.session !== mySession || o.project !== myProject || !o.status || typeof o.status !== "object") return null;
   const st = o.status as Record<string, unknown>;
   if (!st.branch || typeof st.branch !== "object" || !Array.isArray(st.files)) return null;
-  return { session: mySession, project: myProject, status: st as unknown as WorkspaceStatus };
+  const b = st.branch as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const [oid, head, upstream, ahead, behind] = [text(b.oid), text(b.head), text(b.upstream), count(b.ahead), count(b.behind)];
+  // 都合格就原样用（十万条未跟踪文件时不白拷一份），有不合格的才滤
+  const files: WorkspaceStatusFile[] = st.files.every(isStatusFile) ? st.files : st.files.filter(isStatusFile);
+  return {
+    session: mySession,
+    project: myProject,
+    status: {
+      branch: {
+        ...(oid ? { oid } : {}), ...(head ? { head } : {}), ...(upstream ? { upstream } : {}),
+        ...(ahead !== undefined ? { ahead } : {}), ...(behind !== undefined ? { behind } : {}),
+      },
+      files,
+    },
+  };
 }
