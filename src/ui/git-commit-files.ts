@@ -7,13 +7,14 @@
  */
 import { summarizeCommitFiles, type CommitKind } from "../core/branch-history.ts";
 import {
-  defaultExpandedCommitDirs, flattenCommitFileTree, toggleCommitDirNode, type CommitFileTreeRow,
+  defaultExpandedCommitDirs, flattenCommitFileTree, planFilesRender, toggleCommitDirNode, type CommitFileTreeRow,
 } from "../core/commit-file-tree.ts";
 import { classifyTreeItemIcon } from "../core/files-state.ts";
 import { formatCount, shortOid, splitFileNameForEllipsis } from "../core/format.ts";
 import { formatCommitTimestamp } from "../core/git-layout.ts";
 import type { WorkspaceCommit, WorkspaceNumstat } from "../sdk/deskmate.ts";
 import { el, icon, iconButton } from "./icons.ts";
+import { bindListKeys } from "./list-keys.ts";
 import { VirtualList } from "./virtual-list.ts";
 
 const COMMIT_FILE_ROW_HEIGHT = 24;
@@ -43,9 +44,39 @@ export class CommitFilesView {
   private activePath: string | null = null;
   private readonly callbacks: CommitFilesCallbacks;
 
+  private readonly unbindKeys: () => void;
+
   constructor(callbacks: CommitFilesCallbacks) {
     this.callbacks = callbacks;
     this.rootEl.append(this.headEl, this.listWrapEl);
+    // ↑ ↓ 在行之间走，→ ← 展开收起目录（以前每一行都是 Tab 停靠点，也没有方向键）
+    this.unbindKeys = bindListKeys(this.listWrapEl, {
+      list: () => this.vlist,
+      count: () => this.rows.length,
+      rowAt: (i) => {
+        const r = this.rows[i];
+        return r ? { depth: r.depth, expandable: r.kind === "dir", expanded: r.kind === "dir" && r.expanded, interactive: true } : undefined;
+      },
+      onToggle: (i) => this.toggleDirAt(i),
+    });
+  }
+
+  private toggleDirAt(index: number): void {
+    const row = this.rows[index];
+    if (row?.kind !== "dir") return;
+    toggleCommitDirNode(this.expanded, row);
+    this.rebuildTree(true);
+  }
+
+  /** 没有文件可列时（找不到那次提交之类）：把上一次的文件树撤掉，换成一句话 */
+  renderBlank(text: string): void {
+    this.disposeVList();
+    this.files = [];
+    this.rows = [];
+    this.expandedKey = "";
+    this.rootEl.classList.remove("has-vlist");
+    this.headEl.replaceChildren(el("span", "commit-files-title", "变更文件"));
+    this.listWrapEl.replaceChildren(el("p", "commit-files-desc", text));
   }
 
   getMetrics(): { totalFiles: number; mountedFiles: number } {
@@ -101,13 +132,8 @@ export class CommitFilesView {
       this.files = [];
       this.rows = [];
       this.rootEl.classList.remove("has-vlist");
-      this.headEl.replaceChildren(
-        el("span", "commit-files-title", "变更文件"),
-        el("span", "commit-files-note", "还看不到"),
-      );
-      this.listWrapEl.replaceChildren(
-        el("p", "commit-files-desc", "这一版还列不出这次提交改了哪些文件，后面的版本会补上，并且点一下就能在预览里看。"),
-      );
+      this.headEl.replaceChildren(el("span", "commit-files-title", "变更文件"));
+      this.listWrapEl.replaceChildren(el("p", "commit-files-desc", "没有读到这次提交改了哪些文件。"));
       return;
     }
 
@@ -136,8 +162,11 @@ export class CommitFilesView {
     }
 
     const files = state.files;
+    const plan = planFilesRender({ owner: this.expandedKey, files: this.files, hasList: this.vlist !== null }, { owner: opts.ownerKey, files });
+    // 还是那次提交、那份文件列表：只更新哪个文件亮着，别的不动（滚动位置、展开状态都在）
+    if (plan === "keep") { this.setActivePath(this.activePath); return; }
     this.files = files;
-    if (this.expandedKey !== opts.ownerKey) {
+    if (plan === "reset") {
       this.expandedKey = opts.ownerKey;
       this.expanded = defaultExpandedCommitDirs(files);
     }
@@ -185,7 +214,7 @@ export class CommitFilesView {
     }
 
     this.rootEl.classList.add("has-vlist");
-    this.rebuildTree(opts.preserveScroll ?? false);
+    this.rebuildTree(opts.preserveScroll ?? plan === "keep-scroll");
   }
 
   expandAllDirs(): void {
@@ -200,7 +229,7 @@ export class CommitFilesView {
     this.rebuildTree(false);
   }
 
-  dispose(): void { this.disposeVList(); }
+  dispose(): void { this.unbindKeys(); this.disposeVList(); }
   private disposeVList(): void { this.vlist?.dispose(); this.vlist = null; }
 
   private rebuildTree(preserveScroll: boolean): void {
@@ -214,6 +243,8 @@ export class CommitFilesView {
         rowHeight: COMMIT_FILE_ROW_HEIGHT,
         overscan: 6,
         renderRow: (row) => this.renderRow(row),
+        keyOf: (row) => `${row.kind}:${row.id}`,
+        roving: true,
         onClick: (row) => {
           if (row.kind === "dir") {
             toggleCommitDirNode(this.expanded, row);
@@ -233,6 +264,7 @@ export class CommitFilesView {
 
     if (row.kind === "dir") {
       btn.className = "cfile-row is-dir";
+      btn.setAttribute("aria-expanded", String(row.expanded));
       btn.style.paddingLeft = `${6 + row.depth * FILE_INDENT_STEP}px`;
       btn.title = `${row.fullPath}（${row.fileCount} 个文件）`;
       const chev = el("span", `tree-chev${row.expanded ? " is-open" : ""}`);

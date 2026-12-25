@@ -5,11 +5,12 @@
  * - 每行 26px 表格对齐：圆点 | 说明 + 分支标签牌 | 作者 | YYYY/MM/DD HH:mm | 短哈希；随宽度自适应隐藏次要列；
  * - 支持 ⌘/Ctrl 增减多选、Shift 连选、⌘A 全选与 Esc 清空（多选态不持久化）。
  */
-import { shouldAutoLoadMore } from "../core/branch-history.js";
+import { SEARCH_AUTO_PAGES_MAX, shouldAutoContinueSearch, shouldAutoLoadMore } from "../core/branch-history.js";
 import { formatCount, formatRelativeTime, shortOid } from "../core/format.js";
 import { filterLoadedCommits, formatCommitTimestamp, indexRefsByOid } from "../core/git-layout.js";
 import { applySelectionClick, emptySelection, orderedSelectedIds, pruneSelection, selectAllIds, singleSelection, } from "../core/multi-select.js";
 import { el, icon, iconButton } from "./icons.js";
+import { bindListKeys } from "./list-keys.js";
 import { buildStateView } from "./page-runtime.js";
 import { VirtualList } from "./virtual-list.js";
 const COMMIT_ROW_HEIGHT = 26;
@@ -24,6 +25,8 @@ export class GitCommitListView {
     vlist = null;
     callbacks;
     resizeObserver;
+    unbindKeys;
+    entries = [];
     isSubdir = false;
     allCommits = [];
     visibleCommits = [];
@@ -38,6 +41,9 @@ export class GitCommitListView {
     uncommittedActive = false;
     searchQuery = "";
     searchTimer = null;
+    /** 现在这个搜索词已经自动往下翻了几页 */
+    autoPages = 0;
+    autoPagesQuery = "";
     selection = emptySelection();
     constructor(callbacks) {
         this.callbacks = callbacks;
@@ -73,6 +79,16 @@ export class GitCommitListView {
         this.listEl.setAttribute("aria-label", "Git 提交历史列表");
         this.listEl.setAttribute("aria-multiselectable", "true");
         this.listEl.addEventListener("keydown", (ev) => this.handleKeyDown(ev));
+        // ↑ ↓ Home End PageUp PageDown 在提交之间走，回车 / 空格选中（按钮自己的点击）。
+        // 以前每一行都是 Tab 停靠点、没有方向键：加载了几千条就要按几千下 Tab 才出得去
+        this.unbindKeys = bindListKeys(this.listEl, {
+            list: () => this.vlist,
+            count: () => this.entries.length,
+            rowAt: (i) => {
+                const e = this.entries[i];
+                return e ? { depth: 0, expandable: false, expanded: false, interactive: e.kind !== "pager" } : undefined;
+            },
+        });
         this.listEl.addEventListener("scroll", () => {
             this.callbacks.onScroll(this.listEl.scrollTop);
             if (shouldAutoLoadMore({
@@ -99,8 +115,9 @@ export class GitCommitListView {
     setScrollTop(top) { this.listEl.scrollTop = Math.max(0, top); }
     totalRowCount() { return this.visibleCommits.length; }
     mountedRowCount() { return this.vlist?.mountedRowCount() ?? 0; }
+    /** 选中的提交（按历史里的先后）。被搜索词筛掉、这会儿没显示的也算：它们还选着 */
     selectedOids() {
-        return orderedSelectedIds(this.selection, this.visibleCommits.map((c) => c.oid));
+        return orderedSelectedIds(this.selection, this.allCommits.map((c) => c.oid));
     }
     setSearch(query) {
         this.searchInput.value = query;
@@ -157,6 +174,7 @@ export class GitCommitListView {
         if (this.searchTimer !== null)
             clearTimeout(this.searchTimer);
         this.resizeObserver.disconnect();
+        this.unbindKeys();
         this.disposeVList();
     }
     disposeVList() { this.vlist?.dispose(); this.vlist = null; }
@@ -218,6 +236,7 @@ export class GitCommitListView {
         this.listEl.classList.toggle("is-switching", Boolean(this.banner?.loading));
         if (this.isSubdir) {
             this.disposeVList();
+            this.entries = [];
             this.visibleCommits = [];
             this.listEl.replaceChildren(buildStateView({
                 iconName: "git-commit", tone: "warn", title: "子目录项目不展示整仓提交历史",
@@ -227,7 +246,9 @@ export class GitCommitListView {
         }
         const filtering = this.searchQuery.trim().length > 0;
         this.visibleCommits = filterLoadedCommits(this.allCommits, this.searchQuery);
-        const validIds = new Set(this.visibleCommits.map((c) => c.oid));
+        // 只剪掉已经不在历史里的；被搜索词筛掉的不动——以前搜索会把筛掉的已选提交悄悄剪掉又不告诉页面：
+        // 列表里没有高亮，右栏还显示着它，清空搜索后也不恢复高亮
+        const validIds = new Set(this.allCommits.map((c) => c.oid));
         this.selection = pruneSelection(this.selection, validIds);
         const multiCount = this.selection.selectedIds.size;
         this.selBadge.hidden = multiCount <= 1;
@@ -249,8 +270,12 @@ export class GitCommitListView {
         }
         if (this.allCommits.length === 0 && entries.length === 0) {
             this.disposeVList();
+            this.entries = [];
             this.listEl.replaceChildren(this.error
-                ? buildStateView({ iconName: "alert", tone: "danger", title: "读取提交历史失败", desc: this.error })
+                ? buildStateView({
+                    iconName: "alert", tone: "danger", title: "读取提交历史失败", desc: this.error,
+                    extra: [iconButton("refresh", "重新读取提交历史", () => this.callbacks.onRetry())],
+                })
                 : buildStateView({ iconName: "git-commit", title: "暂无提交历史", desc: "该分支目前还没有提交记录。" }));
             return;
         }
@@ -272,10 +297,25 @@ export class GitCommitListView {
                 rowHeight: COMMIT_ROW_HEIGHT,
                 overscan: 8,
                 renderRow: (e) => this.renderRow(e),
+                keyOf: (e) => (e.kind === "commit" ? e.commit.oid : e.kind),
+                roving: true,
                 onClick: (e, _idx, ev) => this.handleRowClick(e, ev),
             });
         }
+        this.entries = entries;
         this.vlist.setItems(entries, preserveScroll);
+        // 搜索结果没铺满一屏时滚不动，自动加载触发不了：自己接着往更早的翻（每个词有上限）
+        if (this.autoPagesQuery !== this.searchQuery) {
+            this.autoPagesQuery = this.searchQuery;
+            this.autoPages = 0;
+        }
+        if (shouldAutoContinueSearch({
+            filtering, hasMore: this.hasMore, loading: this.loadingMore, hasError: Boolean(this.error),
+            rows: entries.length, rowHeight: COMMIT_ROW_HEIGHT, viewHeight: this.listEl.clientHeight, autoPages: this.autoPages,
+        })) {
+            this.autoPages++;
+            queueMicrotask(() => this.callbacks.onLoadMore());
+        }
     }
     handleRowClick(entry, ev) {
         if (entry.kind === "changes") {
@@ -299,8 +339,7 @@ export class GitCommitListView {
         this.emitSelection(!hasMod);
     }
     emitSelection(openOverlay) {
-        const byOid = new Map(this.visibleCommits.map((c) => [c.oid, c]));
-        const picked = this.selectedOids().map((oid) => byOid.get(oid)).filter((c) => Boolean(c));
+        const picked = this.allCommits.filter((c) => this.selection.selectedIds.has(c.oid));
         this.callbacks.onSelectCommits(picked, openOverlay);
     }
     handleKeyDown(ev) {
@@ -342,7 +381,7 @@ export class GitCommitListView {
                     : entry.loading
                         ? "正在加载更早提交…"
                         : entry.filtering
-                            ? `已在最近 ${formatCount(entry.loadedCount)} 条中匹配 ${formatCount(entry.shownCount)} 条，可继续向下查找`
+                            ? `已在最近 ${formatCount(entry.loadedCount)} 条中匹配 ${formatCount(entry.shownCount)} 条${this.autoPages >= SEARCH_AUTO_PAGES_MAX ? "，先找到这里" : ""}，可继续向下查找`
                             : `已加载 ${formatCount(entry.loadedCount, { partial: true })}`;
                 pager.append(moreBtn, el("span", `pager-hint mono${entry.error ? " tone-danger" : ""}`, hint));
             }

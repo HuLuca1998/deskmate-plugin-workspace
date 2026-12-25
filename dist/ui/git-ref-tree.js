@@ -8,9 +8,10 @@
 import { formatCount } from "../core/format.js";
 import { applySelectionClick, emptySelection, orderedSelectedIds, pruneSelection, selectAllIds, singleSelection, } from "../core/multi-select.js";
 import { defaultExpandedRefIds, flattenRefTree, HEAD_ROW_ID, SECTION_IDS, toggleRefNode, } from "../core/ref-tree.js";
-import { computeTreeKeyAction } from "../core/tree.js";
+import { computeTreeKeyActionAt } from "../core/tree.js";
 import { renderRefTreeRow } from "./git-ref-row.js";
 import { el, icon, iconButton } from "./icons.js";
+import { focusedRowIndex } from "./list-keys.js";
 import { VirtualList } from "./virtual-list.js";
 const REF_ROW_HEIGHT = 24;
 export class GitRefTreeView {
@@ -49,7 +50,8 @@ export class GitRefTreeView {
         this.filterInput = document.createElement("input");
         this.filterInput.type = "search";
         this.filterInput.className = "filter-input";
-        this.filterInput.placeholder = "分支或标签";
+        // 树里没有标签这一节（只有分支、工作树、Stash）：占位不再写「分支或标签」，免得输标签名找不到
+        this.filterInput.placeholder = "筛选分支…";
         this.filterInput.setAttribute("aria-label", "筛选分支、工作树与 Stash");
         this.countEl.hidden = true;
         this.clearBtn = iconButton("x", "清空分支筛选", () => this.clearFilter(), "filter-clear");
@@ -107,6 +109,7 @@ export class GitRefTreeView {
             overscan: 6,
             renderRow: (row) => this.renderRow(row),
             keyOf: (row) => row.id,
+            roving: true,
             onClick: (row, _idx, ev) => this.activateRow(row, ev),
         });
         this.rootEl.append(head, this.listEl);
@@ -370,8 +373,7 @@ export class GitRefTreeView {
     focusRowAt(index) {
         if (index < 0 || index >= this.rows.length)
             return;
-        this.vlist.scrollToIndex(index);
-        this.vlist.getMountedNode(index)?.focus();
+        this.vlist.focusIndex(index);
     }
     openMenuForRow(row, x, y, returnFocusEl) {
         if (row.kind === "notice")
@@ -408,26 +410,27 @@ export class GitRefTreeView {
             this.clearSelection();
             return;
         }
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement.closest("[data-vidx]") : null;
-        if (!active || !this.listEl.contains(active))
-            return;
-        const idx = Number(active.dataset.vidx);
-        if (!Number.isInteger(idx))
+        const idx = focusedRowIndex(this.listEl);
+        if (idx < 0)
             return;
         const curRow = this.rows[idx];
-        if (curRow && (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10"))) {
+        const active = this.vlist.getMountedNode(idx);
+        if (curRow && active && (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10"))) {
             ev.preventDefault();
             const rect = active.getBoundingClientRect();
             this.openMenuForRow(curRow, rect.left + 24, rect.bottom, active);
             return;
         }
-        const navRows = this.rows.map((r) => ({
-            depth: r.depth,
-            expandable: r.kind === "section" || r.kind === "folder",
-            expanded: r.kind === "section" || r.kind === "folder" ? r.expanded : false,
-            interactive: r.kind !== "notice",
-        }));
-        const action = computeTreeKeyAction(navRows, idx, ev.key);
+        if (ev.metaKey || ev.ctrlKey || ev.altKey)
+            return;
+        // 按下标取行：不为每次按键把全部行各建一个对象
+        const action = computeTreeKeyActionAt(this.rows.length, (i) => {
+            const r = this.rows[i];
+            if (!r)
+                return undefined;
+            const node = r.kind === "section" || r.kind === "folder";
+            return { depth: r.depth, expandable: node, expanded: node ? r.expanded : false, interactive: r.kind !== "notice" };
+        }, idx, ev.key, Math.max(1, Math.floor(this.listEl.clientHeight / REF_ROW_HEIGHT) - 1));
         if (!action)
             return;
         ev.preventDefault();

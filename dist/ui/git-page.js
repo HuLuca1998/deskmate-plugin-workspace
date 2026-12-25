@@ -37,14 +37,21 @@ let selectedCommits = [];
 let selectedStash = null;
 let selectedCommitFilePath = null;
 let inspectorOverlayOpen = false;
+/** 右栏要显示的一句说明（找不到那次提交、工作树没有历史）。记在这里：不然下一次重画（一次 git status 广播）就把它冲掉了 */
+let inspectorNotice = null;
+let openCommitSeq = 0;
 let restoredSession;
 const app = el("div", "app-shell git-shell");
 const stage = el("main", "git-stage");
 const overlayStage = Object.assign(el("div", "overlay-stage"), { hidden: true });
 // —— 窄屏顶栏（仅 < 640px 显示：日志 | 分支 + 刷新） ——
-const { bar: narrowBar, logTab: nTabLog, refsTab: nTabRefs } = createNarrowBar({
+const { bar: narrowBar, logTab: nTabLog, refsTab: nTabRefs, syncWrite: syncNarrowWrite } = createNarrowBar({
     onSelectLog: () => { narrowTab = "log"; syncLayout(); persistSession(); },
     onSelectRefs: () => { narrowTab = "refs"; syncLayout(); persistSession(); },
+    onUpdate: () => { const targets = resolveUpdateTargets(); if (targets.length)
+        void runUpdate(targets); },
+    onPush: () => { const target = resolvePushTarget(); if (target)
+        void runPush(target); },
     onRefresh: () => void host.reload(true),
 });
 // —— 最左竖排工具列 & 底部状态反馈条 & 右键菜单 ——
@@ -92,7 +99,11 @@ const refTreeView = new GitRefTreeView({
         uncommittedActive = false;
         if (layoutMode !== "wide")
             inspectorOverlayOpen = true;
-        inspectorView.renderWorktreeUnavailable(wt);
+        inspectorNotice = {
+            title: `工作树 ${wt.name} 暂无可查看的历史`,
+            desc: wt.bare ? "这是一个裸仓库工作树，没有关联检出分支或 HEAD 提交。" : "该工作树没有关联分支或有效提交号。",
+        };
+        renderInspector();
         syncLayout();
     },
     onSelectStash: (stash) => { selectStash(stash); },
@@ -105,6 +116,7 @@ const midCol = el("section", "git-col git-col-mid");
 midCol.setAttribute("aria-label", "Git 提交历史与未提交改动");
 const commitListView = new GitCommitListView({
     onSelectUncommitted: () => {
+        inspectorNotice = null;
         selectedStash = null;
         selectedCommits = [];
         uncommittedActive = true;
@@ -117,6 +129,7 @@ const commitListView = new GitCommitListView({
         host.pushViewNow();
     },
     onSelectCommits: (picked, openOverlay) => {
+        inspectorNotice = null;
         selectedStash = null;
         uncommittedActive = false;
         selectedCommits = picked;
@@ -134,6 +147,7 @@ const commitListView = new GitCommitListView({
         host.pushViewNow();
     },
     onLoadMore: () => void store.loadMoreCommits(() => renderAll(true)),
+    onRetry: () => void host.reload(true),
     onReturnCurrent: () => void switchHistoryTarget(null),
     onScroll: () => persistSession(),
 });
@@ -147,14 +161,14 @@ const inspectorView = new GitInspectorView({
         if (!host.project)
             return;
         selectedCommitFilePath = file.path;
-        host.openInSession({ kind: "gitDiff", project: host.project, path: file.path, commit: oid });
+        void host.openInSession({ kind: "gitDiff", project: host.project, path: file.path, commit: oid }).then(reportOpen);
     },
     onRetryCommitFiles: (oid) => loadDetailFiles(oid, true),
     onRetryCommitDetail: (oid) => loadDetailMeta(oid, true),
     onSelectChangeDiff: (target) => {
         selectedDiff = target;
         inspectorView.setSelectedChangeDiff(target);
-        host.openInSession({ kind: "gitDiff", project: host.project, path: target.path });
+        void host.openInSession({ kind: "gitDiff", project: host.project, path: target.path }).then(reportOpen);
         host.pushViewNow();
     },
     onChangesScroll: () => persistSession(),
@@ -175,6 +189,9 @@ colsEl.append(toolRail.rootEl, refsCol, leftSplitter, midCol, rightSplitter, ins
 stage.append(narrowBar, colsEl, statusBar.rootEl);
 app.append(stage, overlayStage);
 document.body.replaceChildren(app);
+/** 宿主没接「打开」（预览视图不在、被拒了）：在状态条里说一句，不然点了文件什么都不发生 */
+const reportOpen = (ok) => { if (!ok)
+    statusBar.showFeedback({ tone: "warn", text: "没能在预览视图里打开这个文件的改动" }); };
 const showGitError = (title, err) => {
     host.setMode("error");
     overlayStage.replaceChildren(buildGitErrorView(title, formatApiError(err, "请稍后重试。"), () => void host.reload(false)));
@@ -197,6 +214,7 @@ const host = new SessionViewHost({
             selectedCommitFilePath = null;
             uncommittedActive = false;
             inspectorOverlayOpen = false;
+            inspectorNotice = null;
             refTreeView.clearSelection();
             store.resetForReload();
         }
@@ -351,6 +369,7 @@ function persistSession() {
     });
 }
 function selectStash(stash) {
+    inspectorNotice = null;
     selectedStash = stash;
     uncommittedActive = false;
     selectedCommitFilePath = null;
@@ -374,6 +393,7 @@ async function jumpToCommitBranch(branchName) {
         refTreeView.locateRowById(hit.rowId);
 }
 async function switchHistoryTarget(nextTarget) {
+    inspectorNotice = null;
     selectedStash = null;
     selectedCommitFilePath = null;
     uncommittedActive = false;
@@ -411,6 +431,10 @@ function syncToolbar() {
     toolRail.sync({
         refsCollapsed: layoutState.refsCollapsed, canWrite: store.canWrite,
         updateTargetLabel: upd.length > 1 ? `${upd.length} 个本地分支` : (upd[0] ?? null),
+        pushTargetLabel: resolvePushTarget(), busy: store.writeInFlight,
+    });
+    syncNarrowWrite({
+        canWrite: store.canWrite, updateTargetLabel: upd.length > 1 ? `${upd.length} 个本地分支` : (upd[0] ?? null),
         pushTargetLabel: resolvePushTarget(), busy: store.writeInFlight,
     });
 }
@@ -455,6 +479,10 @@ function renderCommitList(preserveScroll) {
     });
 }
 function renderInspector() {
+    if (inspectorNotice) {
+        inspectorView.renderNotice(inspectorNotice.title, inspectorNotice.desc, inspectorNotice.meta);
+        return;
+    }
     if (selectedStash)
         inspectorView.renderStash(selectedStash, store.getFilesState(selectedStash.oid), selectedCommitFilePath);
     else if (uncommittedActive || selectedCommits.length === 0)
@@ -468,23 +496,29 @@ const renderAll = (preserveScroll = true) => { renderCommitList(preserveScroll);
 async function openCommitByOid(oid) {
     if (!host.project)
         return;
+    // 连着来两次（agent 连着 show_commit）：先发的要翻几页历史、后到时不能盖掉后发的
+    const seq = ++openCommitSeq;
+    inspectorNotice = null;
     selectedStash = null;
     uncommittedActive = false;
     selectedCommitFilePath = null;
     if (layoutMode === "narrow")
         narrowTab = "log";
     const hit = await store.findOrFetchCommit(oid);
+    if (seq !== openCommitSeq)
+        return;
     selectedCommits = hit ? [hit] : [];
     if (layoutMode !== "wide")
         inspectorOverlayOpen = true;
     if (hit)
         loadSingleCommitData(hit.oid);
-    else
+    else {
         store.cancelCommitLoads();
-    renderAll(true);
-    if (!hit) {
-        inspectorView.renderNotice(store.repoInfo?.subdir ? "子目录项目无法查看整仓提交" : "未在当前历史中找到该提交", store.repoInfo?.subdir ? "项目位于 Git 仓库子目录中。" : "该提交可能位于其他分支或已被清理。", oid);
+        inspectorNotice = store.repoInfo?.subdir
+            ? { title: "子目录项目无法查看整仓提交", desc: "项目位于 Git 仓库子目录中。", meta: oid }
+            : { title: "未在当前历史中找到该提交", desc: "该提交可能位于其他分支或已被清理。", meta: oid };
     }
+    renderAll(true);
     persistSession();
     host.pushViewNow();
 }

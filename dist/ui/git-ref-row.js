@@ -74,10 +74,18 @@ export function renderRefTreeRow(row, opts) {
         btn.append(lead, el("span", "ref-label mono", row.label));
         if (row.busy)
             btn.appendChild(el("span", "ref-spinner"));
-        else if (row.ref.gone)
-            btn.appendChild(el("span", "ref-tag tone-danger", "已删"));
+        else if (row.ref.gone) {
+            // 只写「已删」容易读成这个分支被删了：删的是它跟踪的上游
+            const gone = el("span", "ref-tag tone-danger", "上游已删");
+            gone.title = `它跟踪的上游分支 ${row.ref.upstream ?? ""} 在远端已经没有了`;
+            btn.appendChild(gone);
+        }
         else if (row.abLabel) {
             const ab = el("span", "ref-ab mono");
+            // 两个箭头光看不出哪个是落后哪个是领先：悬停和读屏说全
+            const words = [row.behindCount > 0 ? `落后上游 ${row.behindCount} 个提交` : "", row.aheadCount > 0 ? `领先 ${row.aheadCount} 个` : ""].filter(Boolean).join("，");
+            ab.title = words;
+            ab.setAttribute("aria-label", words);
             if (row.behindCount > 0)
                 ab.appendChild(el("span", "ab-behind", `↙${row.behindCount}`));
             if (row.aheadCount > 0)

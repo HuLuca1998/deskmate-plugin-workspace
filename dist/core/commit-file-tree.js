@@ -90,3 +90,16 @@ export function flattenCommitFileTree(files, expanded) {
     emit(trie, 0, true);
     return { rows, allDirIds, topDirIds };
 }
+/**
+ * 右上的变更文件树收到一次「重画」该怎么办。Git 视图任何一次刷新（别的视图广播了 git status、加载了更多提交、
+ * agent 改了任意一个文件）都会把整个右栏重画一遍；以前每次都回到第一行，主人在一个改了两百个文件的提交里
+ * 滚到一半就被打回去。
+ * - keep：还是同一次提交、同一份文件列表、列表也画着：什么都不用动；
+ * - keep-scroll：同一次提交但列表换了一份（重新读过）：重排，滚到哪儿还在哪儿；
+ * - reset：换了一次提交：从头看。
+ */
+export function planFilesRender(prev, next) {
+    if (prev.owner !== next.owner)
+        return "reset";
+    return prev.hasList && prev.files === next.files ? "keep" : "keep-scroll";
+}

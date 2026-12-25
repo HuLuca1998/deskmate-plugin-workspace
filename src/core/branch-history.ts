@@ -273,3 +273,29 @@ export function shouldAutoLoadMore(opts: {
   const threshold = opts.thresholdPx ?? 72;
   return opts.scrollTop + opts.clientHeight >= opts.scrollHeight - threshold;
 }
+
+/** 搜索时一个词最多自动往下翻几页（一页 50 条）：再多就停下来让主人决定，免得打错一个字把整个历史都拉下来 */
+export const SEARCH_AUTO_PAGES_MAX = 10;
+
+/**
+ * 提交搜索只筛已经加载的那几页。结果少到列表没有滚动条时，滚到底自动加载就触发不了，以前只能一下一下点
+ * 「加载更早提交继续查找」——在几万条提交里找半年前的一条要点几百次。结果还没铺满一屏、后面还有历史时自己接着翻，
+ * 每个词有上限。
+ */
+export function shouldAutoContinueSearch(o: {
+  filtering: boolean;
+  hasMore: boolean;
+  loading: boolean;
+  hasError: boolean;
+  /** 列表里现在有几行（含末尾的翻页行） */
+  rows: number;
+  rowHeight: number;
+  viewHeight: number;
+  /** 这个词已经自动翻了几页 */
+  autoPages: number;
+  maxAutoPages?: number;
+}): boolean {
+  if (!o.filtering || !o.hasMore || o.loading || o.hasError) return false;
+  if (o.autoPages >= (o.maxAutoPages ?? SEARCH_AUTO_PAGES_MAX)) return false;
+  return o.viewHeight > 0 && o.rows * o.rowHeight <= o.viewHeight;
+}

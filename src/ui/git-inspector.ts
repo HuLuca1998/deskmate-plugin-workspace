@@ -13,7 +13,7 @@ import {
 import type { BranchSummary, ClassifiedGitStatus } from "../core/git-status.ts";
 import { describeUpstream, type SelectedDiffTarget } from "../core/git-view.ts";
 import type {
-  WorkspaceCommit, WorkspaceNumstat, WorkspaceRepo, WorkspaceStash, WorkspaceWorktree,
+  WorkspaceCommit, WorkspaceNumstat, WorkspaceRepo, WorkspaceStash,
 } from "../sdk/deskmate.ts";
 import { ChangesListView } from "./git-changes-history.ts";
 import { CommitFilesView, type CommitFilesState } from "./git-commit-files.ts";
@@ -137,7 +137,6 @@ export class GitInspectorView {
       state,
       commitKind: this.activeDetailKind,
       ...(activePath !== undefined ? { activePath } : {}),
-      preserveScroll: false,
     });
   }
 
@@ -274,12 +273,12 @@ export class GitInspectorView {
     }
 
     this.applyCommitDetail(detailState);
+    // 滚动位置由文件树自己定：还是这次提交就留在原处（以前每次重画都回顶——别的视图广播一次 git status 就来一遍）
     this.filesView.render({
       ownerKey: commit.oid,
       state: filesState,
       commitKind: kind,
       activePath: activeFilePath,
-      preserveScroll: false,
     });
   }
 
@@ -392,26 +391,21 @@ export class GitInspectorView {
       state: filesState,
       commitKind: "stash",
       activePath: activeFilePath,
-      preserveScroll: false,
     });
   }
 
+  /** 一句说明占满右栏（找不到那次提交、工作树没有历史）：上半边不留上一次提交的文件树 */
   renderNotice(title: string, desc: string, meta?: string): void {
     this.renderedDetailKey = null;
     this.activeDetailOid = null;
+    this.overlayTitle.textContent = title;
     this.changesView.rootEl.hidden = true;
     this.filesView.rootEl.hidden = false;
+    this.filesView.renderBlank("没有可以列出来的变更文件。");
     this.detailBarInfo.replaceChildren(el("span", "detail-bar-title", title));
     this.detailBody.replaceChildren(buildStateView({
       iconName: "git-commit", tone: "warn", title, desc, ...(meta ? { meta } : {}),
     }));
-  }
-
-  renderWorktreeUnavailable(wt: WorkspaceWorktree): void {
-    this.renderNotice(
-      `工作树 ${wt.name} 暂无可查看的历史`,
-      wt.bare ? "这是一个裸仓库工作树，没有关联检出分支或 HEAD 提交。" : "该工作树没有关联分支或有效提交号。",
-    );
   }
 
   private applySplit(): void {
@@ -425,8 +419,15 @@ export class GitInspectorView {
       this.topPane.style.flex = `1 1 ${topPct}%`;
       this.bottomPane.style.flex = `1 1 ${100 - topPct}%`;
     }
+    // 拖分隔缝时每一帧都会到这里：图标和说明只在收起 / 展开变了的时候换
+    const state = this.detailCollapsed ? "collapsed" : "open";
+    if (this.collapseBtn.dataset.state === state) return;
+    this.collapseBtn.dataset.state = state;
     this.collapseBtn.replaceChildren(icon(this.detailCollapsed ? "chevron-up" : "chevron-down", "ic-xs"));
-    this.collapseBtn.title = this.detailCollapsed ? "展开提交说明" : "收起提交说明";
+    const label = this.detailCollapsed ? "展开提交说明" : "收起提交说明";
+    this.collapseBtn.title = label;
+    this.collapseBtn.setAttribute("aria-label", label);
+    this.collapseBtn.setAttribute("aria-expanded", String(!this.detailCollapsed));
   }
 
   private bindVerticalDrag(): void {
@@ -441,14 +442,17 @@ export class GitInspectorView {
         this.splitRatio = clampNumber((e.clientY - rect.top) / rect.height, DETAIL_SPLIT_MIN, DETAIL_SPLIT_MAX);
         this.applySplit();
       };
+      // 触控被系统取消时不会有 pointerup：一起听 pointercancel，不然这两个监听就留在 window 上了
       const onUp = () => {
         this.vSplitter.classList.remove("is-dragging");
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         this.callbacks.onSplitChange(this.splitRatio);
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
   }
 }

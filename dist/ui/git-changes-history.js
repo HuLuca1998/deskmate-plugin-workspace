@@ -4,6 +4,7 @@
  */
 import { baseName, formatCount, parentDir } from "../core/format.js";
 import { el } from "./icons.js";
+import { bindListKeys } from "./list-keys.js";
 import { buildStateView } from "./page-runtime.js";
 import { VirtualList } from "./virtual-list.js";
 const CHANGE_ROW_HEIGHT = 26;
@@ -13,13 +14,24 @@ export class ChangesListView {
     listEl = el("div", "git-vlist changes-vlist");
     vlist = null;
     selected = null;
+    entries = [];
     onSelect;
     onScroll;
+    unbindKeys;
     constructor(onSelect, onScroll) {
         this.onSelect = onSelect;
         this.onScroll = onScroll;
         this.rootEl.append(this.headEl, this.listEl);
         this.listEl.addEventListener("scroll", () => this.onScroll(this.listEl.scrollTop), { passive: true });
+        // ↑ ↓ 在改动的文件之间走（分组头跳过）；以前每一行都是 Tab 停靠点，也没有方向键
+        this.unbindKeys = bindListKeys(this.listEl, {
+            list: () => this.vlist,
+            count: () => this.entries.length,
+            rowAt: (i) => {
+                const e = this.entries[i];
+                return e ? { depth: 0, expandable: false, expanded: false, interactive: e.kind === "item" } : undefined;
+            },
+        });
     }
     get scrollTop() { return this.listEl.scrollTop; }
     setScrollTop(top) { this.listEl.scrollTop = Math.max(0, top); }
@@ -40,6 +52,7 @@ export class ChangesListView {
             for (const item of items)
                 entries.push({ kind: "item", item });
         }
+        this.entries = entries;
         this.listEl.classList.toggle("is-empty", entries.length === 0);
         if (entries.length === 0) {
             this.disposeVList();
@@ -57,6 +70,8 @@ export class ChangesListView {
                 rowHeight: CHANGE_ROW_HEIGHT,
                 overscan: 6,
                 renderRow: (e) => this.renderRow(e),
+                keyOf: (e) => (e.kind === "item" ? `${e.item.section}:${e.item.path}` : `group:${e.section}`),
+                roving: true,
                 onClick: (e) => {
                     if (e.kind !== "item")
                         return;
@@ -75,7 +90,7 @@ export class ChangesListView {
             node.classList.toggle("is-active", selected?.path === entry.item.path && selected?.section === entry.item.section);
         });
     }
-    dispose() { this.disposeVList(); }
+    dispose() { this.unbindKeys(); this.disposeVList(); }
     disposeVList() { this.vlist?.dispose(); this.vlist = null; }
     renderRow(entry) {
         if (entry.kind === "group") {

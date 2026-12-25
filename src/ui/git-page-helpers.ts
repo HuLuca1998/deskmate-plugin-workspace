@@ -32,10 +32,15 @@ function makeNarrowTab(label: string, onClick: () => void) {
   };
 }
 
-/** 构建窄屏顶栏（仅 < 640px 显示：日志 | 分支两段切换 + 刷新按钮）。 */
+/**
+ * 构建窄屏顶栏（仅 < 640px 显示：日志 | 分支两段切换 + 更新 / 推送 + 刷新）。
+ * 窄屏时左边那列工具整个藏掉了，以前「更新」「推送」只剩分支行的右键菜单——触屏和不知道右键的人就找不到了。
+ */
 export function createNarrowBar(opts: {
   onSelectLog: () => void;
   onSelectRefs: () => void;
+  onUpdate: () => void;
+  onPush: () => void;
   onRefresh: () => void;
 }) {
   const bar = el("header", "view-bar narrow-bar");
@@ -44,8 +49,23 @@ export function createNarrowBar(opts: {
   const logTab = makeNarrowTab("日志", opts.onSelectLog);
   const refsTab = makeNarrowTab("分支", opts.onSelectRefs);
   seg.append(logTab.btn, refsTab.btn);
-  bar.append(seg, iconButton("refresh", "刷新 Git 状态、分支与提交历史", opts.onRefresh));
-  return { bar, logTab, refsTab };
+  const updateBtn = iconButton("download", "更新（仅快进）", opts.onUpdate);
+  const pushBtn = iconButton("upload", "推送…", opts.onPush);
+  const actions = el("div", "view-bar-actions");
+  actions.append(updateBtn, pushBtn, iconButton("refresh", "刷新 Git 状态、分支与提交历史", opts.onRefresh));
+  bar.append(seg, actions);
+  /** 和左边工具列的更新 / 推送一个口径：不能写时不露，没有目标或正忙时置灰，说明写清楚动的是谁 */
+  const syncWrite = (w: { canWrite: boolean; updateTargetLabel: string | null; pushTargetLabel: string | null; busy: boolean }) => {
+    updateBtn.hidden = pushBtn.hidden = !w.canWrite;
+    if (!w.canWrite) return;
+    updateBtn.disabled = w.busy || !w.updateTargetLabel;
+    pushBtn.disabled = w.busy || !w.pushTargetLabel;
+    const u = w.updateTargetLabel ? `更新 ${w.updateTargetLabel}（仅快进）` : "请先选中本地分支再更新";
+    const p = w.pushTargetLabel ? `推送 ${w.pushTargetLabel}…（可在确认框中选强制推送）` : "仅单选本地分支时可推送";
+    updateBtn.title = u; updateBtn.setAttribute("aria-label", u);
+    pushBtn.title = p; pushBtn.setAttribute("aria-label", p);
+  };
+  return { bar, logTab, refsTab, syncWrite };
 }
 
 /** 构建出错状态卡（含一键重试按钮）。 */
@@ -110,14 +130,17 @@ export function createHorizontalSplitter(opts: {
       );
       opts.onApply();
     };
+    // 触控被系统取消时不会有 pointerup：一起听 pointercancel，不然这两个监听就留在 window 上了
     const onUp = () => {
       splitter.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       opts.onCommit();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   });
   return splitter;
 }
@@ -231,12 +254,16 @@ export function dispatchRefMenuAction(
   else if (action.id === "clear-selection") handlers.clearSelection();
 }
 
-/** 将测试与性能采样钩子挂到全局对象（仅 dev/无头验证脚本调用）。 */
+/**
+ * 把性能采样和测试用的控制钩子挂到全局对象上。采样（只读的行数）一直挂；
+ * 控制钩子里有直接发起更新、推送的入口，只在本地仿真宿主里挂（它会往页面里放 __DESKMATE_DEV_CONNECT__）——
+ * 以前无条件进了正式包，等于留了一条绕过界面直接发起推送的口子。
+ */
 export function registerGitDebugHooks(opts: {
   getMetrics: () => Record<string, unknown>;
   ctrl: Record<string, unknown>;
 }): void {
   const g = globalThis as unknown as Record<string, unknown>;
   g.__WORKSPACE_METRICS__ = opts.getMetrics;
-  g.__GIT_TEST_CTRL__ = opts.ctrl;
+  if (typeof g.__DESKMATE_DEV_CONNECT__ === "function") g.__GIT_TEST_CTRL__ = opts.ctrl;
 }

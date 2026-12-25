@@ -6,6 +6,7 @@ import { baseName, formatCount, parentDir } from "../core/format.ts";
 import type { ChangeItem, ClassifiedGitStatus } from "../core/git-status.ts";
 import type { SelectedDiffTarget } from "../core/git-view.ts";
 import { el } from "./icons.ts";
+import { bindListKeys } from "./list-keys.ts";
 import { buildStateView } from "./page-runtime.ts";
 import { VirtualList } from "./virtual-list.ts";
 
@@ -21,14 +22,25 @@ export class ChangesListView {
   private readonly listEl = el("div", "git-vlist changes-vlist");
   private vlist: VirtualList<ChangeListEntry> | null = null;
   private selected: SelectedDiffTarget | null = null;
+  private entries: ChangeListEntry[] = [];
   private readonly onSelect: (target: SelectedDiffTarget) => void;
   private readonly onScroll: (top: number) => void;
+  private readonly unbindKeys: () => void;
 
   constructor(onSelect: (target: SelectedDiffTarget) => void, onScroll: (top: number) => void) {
     this.onSelect = onSelect;
     this.onScroll = onScroll;
     this.rootEl.append(this.headEl, this.listEl);
     this.listEl.addEventListener("scroll", () => this.onScroll(this.listEl.scrollTop), { passive: true });
+    // ↑ ↓ 在改动的文件之间走（分组头跳过）；以前每一行都是 Tab 停靠点，也没有方向键
+    this.unbindKeys = bindListKeys(this.listEl, {
+      list: () => this.vlist,
+      count: () => this.entries.length,
+      rowAt: (i) => {
+        const e = this.entries[i];
+        return e ? { depth: 0, expandable: false, expanded: false, interactive: e.kind === "item" } : undefined;
+      },
+    });
   }
 
   get scrollTop(): number { return this.listEl.scrollTop; }
@@ -51,6 +63,7 @@ export class ChangesListView {
       entries.push({ kind: "group", section, title, count: items.length });
       for (const item of items) entries.push({ kind: "item", item });
     }
+    this.entries = entries;
     this.listEl.classList.toggle("is-empty", entries.length === 0);
     if (entries.length === 0) {
       this.disposeVList();
@@ -70,6 +83,8 @@ export class ChangesListView {
         rowHeight: CHANGE_ROW_HEIGHT,
         overscan: 6,
         renderRow: (e) => this.renderRow(e),
+        keyOf: (e) => (e.kind === "item" ? `${e.item.section}:${e.item.path}` : `group:${e.section}`),
+        roving: true,
         onClick: (e) => {
           if (e.kind !== "item") return;
           const it = e.item;
@@ -88,7 +103,7 @@ export class ChangesListView {
     });
   }
 
-  dispose(): void { this.disposeVList(); }
+  dispose(): void { this.unbindKeys(); this.disposeVList(); }
   private disposeVList(): void { this.vlist?.dispose(); this.vlist = null; }
 
   private renderRow(entry: ChangeListEntry): HTMLElement {

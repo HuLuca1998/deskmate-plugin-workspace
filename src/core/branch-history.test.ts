@@ -9,6 +9,8 @@ import {
   historyTargetFromWorktree,
   isSameHistoryTarget,
   isValidCommitOid,
+  SEARCH_AUTO_PAGES_MAX,
+  shouldAutoContinueSearch,
   resolveViewingRowId,
   resolveViewingTarget,
   shouldAutoLoadMore,
@@ -177,5 +179,17 @@ describe("branch-history 纯逻辑", () => {
       resolveViewingRowId({ canUse110: true, target: null, selectedStash: null, refs, worktrees: [], onHistoryTab: false }),
       null,
     );
+  });
+
+  it("shouldAutoContinueSearch：搜索结果没铺满一屏、后面还有历史就自己接着翻，每个词有上限", () => {
+    const base = { filtering: true, hasMore: true, loading: false, hasError: false, rows: 3, rowHeight: 26, viewHeight: 300, autoPages: 0 };
+    assert.equal(shouldAutoContinueSearch(base), true);
+    assert.equal(shouldAutoContinueSearch({ ...base, rows: 20 }), false, "已经铺满一屏：滚到底会自己加载");
+    assert.equal(shouldAutoContinueSearch({ ...base, filtering: false }), false);
+    assert.equal(shouldAutoContinueSearch({ ...base, hasMore: false }), false);
+    assert.equal(shouldAutoContinueSearch({ ...base, loading: true }), false);
+    assert.equal(shouldAutoContinueSearch({ ...base, hasError: true }), false);
+    assert.equal(shouldAutoContinueSearch({ ...base, autoPages: SEARCH_AUTO_PAGES_MAX }), false, "到上限就停，让主人决定");
+    assert.equal(shouldAutoContinueSearch({ ...base, viewHeight: 0 }), false, "列表还没排出来");
   });
 });

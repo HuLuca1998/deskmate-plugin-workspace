@@ -5,6 +5,7 @@ import {
   defaultExpandedCommitDirs,
   flattenCommitFileTree,
   toggleCommitDirNode,
+  planFilesRender,
 } from "./commit-file-tree.ts";
 
 describe("commit-file-tree 提交变更文件目录树", () => {
@@ -63,5 +64,15 @@ describe("commit-file-tree 提交变更文件目录树", () => {
     // 全部展开后 200 个文件全部出现
     const expandedAll = flattenCommitFileTree(many, new Set(flat.allDirIds));
     assert.equal(expandedAll.rows.filter((r) => r.kind === "file").length, 200);
+  });
+});
+
+describe("变更文件树的重画", () => {
+  it("planFilesRender：同一次提交同一份列表不动；重新读过的保留滚动位置；换了提交才从头看", () => {
+    const files = [{ path: "a" }];
+    assert.equal(planFilesRender({ owner: "abc", files, hasList: true }, { owner: "abc", files }), "keep");
+    assert.equal(planFilesRender({ owner: "abc", files, hasList: true }, { owner: "abc", files: [...files] }), "keep-scroll");
+    assert.equal(planFilesRender({ owner: "abc", files, hasList: false }, { owner: "abc", files }), "keep-scroll", "列表没画着（刚才是加载中）就得画");
+    assert.equal(planFilesRender({ owner: "abc", files, hasList: true }, { owner: "def", files }), "reset");
   });
 });
