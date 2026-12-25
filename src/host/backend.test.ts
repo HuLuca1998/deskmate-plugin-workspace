@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,6 +9,7 @@ import type { WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { createWorkspace } from "../sdk/workspace.ts";
 import { type WorkspaceContext, workspaceCommands } from "./backend.ts";
 import { CONTENT_MAX } from "./content.ts";
+import { GitReader } from "./git.ts";
 
 type Projects = Awaited<ReturnType<WorkspaceContext["projects"]["list"]>>;
 
@@ -172,4 +173,44 @@ test("页面看着时定时问 workspace.changes：先补一次 resync，之后�
   await pause(80);
   assert.equal(calls, after, "退订以后不再问");
   assert.ok(workspace);
+});
+
+test("同样的查询并成一次：先来的调用方走了，搭车的照样拿到结果；全走了才停，也不往日志里记", async (t) => {
+  const f = fixture(t);
+  f.init();
+  f.write("a.txt", "a");
+  f.commit();
+  // 故意慢的 git：保证两次调用真的搭在同一趟上
+  const tools = fixture(t);
+  const slow = path.join(tools.root, "git");
+  const ran = path.join(tools.root, "ran.log");
+  writeFileSync(ran, "");
+  writeFileSync(slow, `#!/bin/sh\nsleep 0.3\necho x >> "${ran}"\nexec git "$@"\n`);
+  chmodSync(slow, 0o755);
+  const commands = workspaceCommands({ git: new GitReader({ git: slow }) });
+  const logs: unknown[] = [];
+  const ctx = (signal: AbortSignal): WorkspaceContext => ({
+    projects: { list: async () => [{ id: "p", name: "Demo", path: f.root }] }, log: (...args) => logs.push(args), signal, cacheDir: tools.root,
+  });
+  const status = commands["git.status"];
+  assert.ok(status);
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = status({ project: "p" }, ctx(first.signal));
+  await pause(50);
+  const b = status({ project: "p" }, ctx(second.signal));
+  await pause(50);
+  first.abort();
+  assert.deepEqual(await b, { branch: { oid: f.git("rev-parse", "HEAD").toString().trim(), head: "main" }, files: [] });
+  assert.equal((await a as { workspaceError?: { code: number } }).workspaceError?.code, 50000);
+  assert.deepEqual(logs, [], "调用方自己走了不算出错");
+  // 只有一个人等、他也走了：查询停掉（那个慢 git 在睡醒之前就被杀了，不会再往下跑）
+  const before = readFileSync(ran, "utf8").length;
+  const only = new AbortController();
+  const c = status({ project: "p" }, ctx(only.signal));
+  await pause(50);
+  only.abort();
+  await c;
+  await pause(450);
+  assert.equal(readFileSync(ran, "utf8").length, before, "没人等了就该停，不该接着跑 git");
 });

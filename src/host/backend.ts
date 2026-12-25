@@ -64,7 +64,8 @@ async function respond(ctx: WorkspaceContext, run: () => unknown) {
       throw new ApiError(ERRORS.tooLarge);
     return result ?? null;
   } catch (error) {
-    if (!(error instanceof ApiError)) ctx.log(error);
+    // 调用方自己走了（页面关了、不等了）不是出错，不往日志里记
+    if (!(error instanceof ApiError) && !ctx.signal.aborted) ctx.log(error);
     const e = error instanceof ApiError ? error : new ApiError(ERRORS.internal);
     return { workspaceError: { code: e.code, message: e.message, params: e.params } };
   }
@@ -77,13 +78,46 @@ export const COMMAND_TIMEOUTS: Readonly<Record<string, number>> = {
   "git.push": 600,
 };
 
-export function workspaceCommands(): Record<string, WorkspaceCommand> {
-  const git = new GitReader({});
+/**
+ * 并成一次的查询。它用自己的中止信号，不用哪个调用方的：以前绑的是第一个调用方的 ctx.signal，
+ * 它一走（页面关了、超时）git 被杀掉，搭车的另外两个视图跟着收到「操作失败」。
+ * 现在数着搭车的人，全走了才停。
+ */
+interface Flight {
+  result: Promise<unknown>;
+  stop: AbortController;
+  riders: number;
+}
+
+/** deps 只给测试换掉 git（比如一个故意慢的）；正式用不传 */
+export function workspaceCommands(deps: { git?: GitReader } = {}): Record<string, WorkspaceCommand> {
+  const git = deps.git ?? new GitReader({});
   const writer = new GitWriter();
   const changes = new ChangeChecker({ git });
   /** 同一进程里同时来的同样查询（三个视图一起拉 status）并成一次 */
-  const flights = new Map<string, Promise<unknown>>();
+  const flights = new Map<string, Flight>();
   const commands: Record<string, WorkspaceCommand> = {};
+
+  /** 搭上一次查询：自己的信号响了只是自己下车；最后一个下车的才把查询停掉 */
+  const ride = (key: string, flight: Flight, signal: AbortSignal) =>
+    new Promise<unknown>((resolve, reject) => {
+      flight.riders++;
+      const leave = () => {
+        if (--flight.riders === 0) {
+          // 没人等了：停掉，并且不再让后来的搭这一趟（它马上就要以中止收场）
+          if (flights.get(key) === flight) flights.delete(key);
+          flight.stop.abort(signal.reason);
+        }
+        reject(signal.reason);
+      };
+      if (signal.aborted) return leave();
+      signal.addEventListener("abort", leave, { once: true });
+      const done = () => signal.removeEventListener("abort", leave);
+      flight.result.then(
+        (value) => { done(); resolve(value); },
+        (error: unknown) => { done(); reject(error); },
+      );
+    });
 
   const handle = (name: string, run: (r: Record<string, unknown>, ctx: WorkspaceContext) => unknown) => {
     commands[name] = (params, ctx) => respond(ctx, () => run(record(params), ctx));
@@ -96,14 +130,23 @@ export function workspaceCommands(): Record<string, WorkspaceCommand> {
     handle(`git.${name}`, async (r, ctx) => {
       const dir = await root(r, ctx);
       const key = JSON.stringify([dir, name, r]);
-      const existing = flights.get(key);
-      if (existing) return existing;
-      const reader = git.withSignal(ctx.signal);
-      const pending = Promise.resolve()
-        .then(async () => run(reader, await reader.repo(dir), r))
-        .finally(() => flights.delete(key));
-      flights.set(key, pending);
-      return pending;
+      let flight = flights.get(key);
+      if (!flight) {
+        const stop = new AbortController();
+        const reader = git.withSignal(stop.signal);
+        const mine: Flight = {
+          stop,
+          riders: 0,
+          result: Promise.resolve()
+            .then(async () => run(reader, await reader.repo(dir), r))
+            .finally(() => { if (flights.get(key) === mine) flights.delete(key); }),
+        };
+        // 全下车之后它以中止收场，那时没人接：别变成没人处理的拒绝
+        mine.result.catch(() => {});
+        flights.set(key, mine);
+        flight = mine;
+      }
+      return ride(key, flight, ctx.signal);
     });
 
   handle("workspace.projects", async (_r, ctx) => (await ctx.projects.list()).map(({ id, name }) => ({ id, name })));
