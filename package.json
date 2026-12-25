@@ -1,6 +1,6 @@
 {
   "name": "@deskmate-plugins/workspace",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "private": true,
   "description": "Deskmate 会话工作台插件：文件树、预览、Git 分支树与提交历史三视图",
   "type": "module",
