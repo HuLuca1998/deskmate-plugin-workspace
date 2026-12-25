@@ -1,10 +1,18 @@
 import { normalizeRelPath, parentDir } from "./format.js";
-/** 将 .gitignore 文本编译为轻量匹配规则（支持注释、!取反、目录尾斜杠、*、?、**）。 */
+/**
+ * 把 .gitignore 文本拆成匹配规则（注释、! 取反、目录尾斜杠、*、?、[字符类]、**、反斜杠转义）。
+ * 以前每条规则编成一个正则：`[` 被当成字面量，`*.py[cod]`、`[Bb]in/` 这类规则不生效；
+ * 连着几个 `*` 编出来的正则会多项式回溯，克隆来的仓库里一条怪规则就能把文件树页面卡死。现在手写匹配，不回溯。
+ */
 export function parseGitIgnore(text) {
     const rules = [];
     for (const raw of text.split(/\r?\n/)) {
-        let p = raw.trim();
-        if (!p || p.startsWith("#"))
+        // 行尾的空格不算，除非用反斜杠转义了；行首的空格是规则的一部分（照 git）
+        let end = raw.length;
+        while (end > 0 && raw[end - 1] === " " && raw[end - 2] !== "\\")
+            end--;
+        let p = raw.slice(0, end);
+        if (!p.trim() || p.startsWith("#"))
             continue;
         const negated = p.startsWith("!");
         if (negated || p.startsWith("\\#") || p.startsWith("\\!"))
@@ -15,34 +23,113 @@ export function parseGitIgnore(text) {
         if (!p)
             continue;
         const anchored = p.includes("/");
-        if (p.startsWith("/"))
-            p = p.slice(1);
-        let re = "";
-        for (let i = 0; i < p.length; i++) {
-            const ch = p[i] ?? "";
-            if (ch === "*") {
-                if (p[i + 1] === "*") {
-                    re += p[i + 2] === "/" ? ((i += 2), "(?:.*/)?") : ((i += 1), ".*");
-                }
-                else
-                    re += "[^/]*";
-            }
-            else
-                re += ch === "?" ? "[^/]" : ".+^${}()|[]\\".includes(ch) ? `\\${ch}` : ch;
-        }
-        rules.push({ negated, dirOnly, anchored, regex: new RegExp(anchored ? `^${re}$` : `(?:^|/)${re}$`) });
+        const segments = p.split("/").filter(Boolean);
+        if (segments.length)
+            rules.push({ negated, dirOnly, anchored, segments });
     }
     return rules;
+}
+/** pattern[p] 起的这一个单位（一个字、`?`、`[类]`、`\\字`）配不配得上 ch：配得上回它后面的位置，配不上回 -1 */
+function matchUnit(pattern, p, ch) {
+    const c = pattern[p];
+    if (c === "?")
+        return p + 1;
+    if (c === "\\" && p + 1 < pattern.length)
+        return pattern[p + 1] === ch ? p + 2 : -1;
+    if (c === "[") {
+        let i = p + 1;
+        const negate = pattern[i] === "!" || pattern[i] === "^";
+        if (negate)
+            i++;
+        let hit = false;
+        for (let first = true; i < pattern.length; first = false) {
+            let lo = pattern[i];
+            if (lo === "]" && !first)
+                return hit !== negate ? i + 1 : -1;
+            if (lo === "\\" && i + 1 < pattern.length)
+                lo = pattern[++i];
+            i++;
+            let hi = lo;
+            if (pattern[i] === "-" && i + 1 < pattern.length && pattern[i + 1] !== "]") {
+                hi = pattern[i + 1];
+                if (hi === "\\" && i + 2 < pattern.length) {
+                    hi = pattern[i + 2];
+                    i++;
+                }
+                i += 2;
+            }
+            if (ch >= lo && ch <= hi)
+                hit = true;
+        }
+        // 没有闭合的 ]：这个 [ 就是个普通字符
+    }
+    return c === ch ? p + 1 : -1;
+}
+/** 一段路径名配一段模式。`*` 记下回退点、配不上时只往后挪一格重来：最坏是两者长度相乘，不会指数或高次回溯 */
+function matchSegment(pattern, name) {
+    let p = 0, i = 0, starP = -1, starI = 0;
+    while (i < name.length) {
+        if (pattern[p] === "*") {
+            while (pattern[p] === "*")
+                p++;
+            starP = p;
+            starI = i;
+            continue;
+        }
+        const next = p < pattern.length ? matchUnit(pattern, p, name[i]) : -1;
+        if (next >= 0) {
+            p = next;
+            i++;
+        }
+        else if (starP >= 0) {
+            p = starP;
+            i = ++starI;
+        }
+        else
+            return false;
+    }
+    while (pattern[p] === "*")
+        p++;
+    return p === pattern.length;
+}
+/** 带目录的规则：各段依次配；`**` 段配任意多层（在末尾时至少一层——`a/**` 是 a 里面的东西，不含 a 自己） */
+function matchSegments(pattern, parts) {
+    let p = 0, i = 0, starP = -1, starI = 0;
+    while (i < parts.length) {
+        if (pattern[p] === "**") {
+            if (p === pattern.length - 1)
+                return true;
+            starP = ++p;
+            starI = i;
+            continue;
+        }
+        if (p < pattern.length && matchSegment(pattern[p], parts[i])) {
+            p++;
+            i++;
+        }
+        else if (starP >= 0) {
+            p = starP;
+            i = ++starI;
+        }
+        else
+            return false;
+    }
+    while (p < pattern.length - 1 && pattern[p] === "**")
+        p++;
+    return p === pattern.length;
 }
 export function isPathIgnoredByRules(relPath, isDir, rules) {
     const clean = normalizeRelPath(relPath);
     if (!clean)
         return false;
+    const parts = clean.split("/");
+    const base = parts[parts.length - 1];
     let ignored = false;
     for (const r of rules) {
         if (r.dirOnly && !isDir)
             continue;
-        if (r.regex.test(clean))
+        // 不带目录的规则在哪一层都算，只看名字；带目录的从项目根配起
+        if (r.anchored ? matchSegments(r.segments, parts) : matchSegment(r.segments[0], base))
             ignored = !r.negated;
     }
     return ignored;

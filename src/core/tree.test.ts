@@ -352,3 +352,52 @@ it("数据换了一批后焦点落回哪一行：按 key 找回同一行，找�
   assert.equal(rowToRefocus([{ path: "new" }, { path: "a" }, { path: "src" }], 1, before), 1);
   assert.equal(rowToRefocus([], 1, before, key), -1);
 });
+
+describe(".gitignore 规则：字符类、** 和怪规则", () => {
+  const ignored = (rulesText: string, path: string, isDir = false) => isPathIgnoredByRules(path, isDir, parseGitIgnore(rulesText));
+
+  it("字符类生效：*.py[cod]、[Bb]in/、[!a]、区间", () => {
+    assert.equal(ignored("*.py[cod]", "pkg/__pycache__/x.pyc"), true);
+    assert.equal(ignored("*.py[cod]", "x.pyo"), true);
+    assert.equal(ignored("*.py[cod]", "x.py"), false);
+    assert.equal(ignored("*.py[cod]", "x.pyx"), false);
+    assert.equal(ignored("[Bb]in/", "Bin", true), true);
+    assert.equal(ignored("[Bb]in/", "bin", true), true);
+    assert.equal(ignored("[Bb]in/", "bin", false), false, "带尾斜杠的只管目录");
+    assert.equal(ignored("*.[oa]", "lib/x.o"), true);
+    assert.equal(ignored("file[0-9].txt", "file7.txt"), true);
+    assert.equal(ignored("file[0-9].txt", "filex.txt"), false);
+    assert.equal(ignored("[!a]bc", "xbc"), true);
+    assert.equal(ignored("[!a]bc", "abc"), false);
+    // 没闭合的 [ 就是个普通字符
+    assert.equal(ignored("a[b", "a[b"), true);
+  });
+
+  it("带目录的规则、** 和转义", () => {
+    assert.equal(ignored("/dist", "dist", true), true);
+    assert.equal(ignored("/dist", "pkg/dist", true), false);
+    assert.equal(ignored("docs/*.md", "docs/a.md"), true);
+    assert.equal(ignored("docs/*.md", "docs/sub/a.md"), false, "* 不跨目录");
+    assert.equal(ignored("**/logs", "a/b/logs", true), true);
+    assert.equal(ignored("**/logs", "logs", true), true);
+    assert.equal(ignored("build/**", "build/a/b.js"), true);
+    assert.equal(ignored("build/**", "build/x.js"), true);
+    assert.equal(ignored("build/**", "build", true), false, "a/** 是里面的东西，不含它自己");
+    assert.equal(ignored("a/**/b", "a/b"), true);
+    assert.equal(ignored("a/**/b", "a/x/y/b"), true);
+    assert.equal(ignored("a/**/b", "a/x/c"), false);
+    assert.equal(ignored("\\#notes", "#notes"), true);
+    assert.equal(ignored("name\\ ", "name "), true, "转义的行尾空格是规则的一部分");
+    assert.equal(ignored("name   ", "name"), true, "没转义的行尾空格不算");
+    assert.equal(ignored("*.log\n!keep.log", "keep.log"), false);
+  });
+
+  it("连着十几个 * 的规则不会把页面卡死（以前编成的正则 40 个字符的文件名 6 秒跑不完）", () => {
+    const rules = parseGitIgnore(`${"*a".repeat(12)}!\n${"*[ab]".repeat(12)}!`);
+    const start = performance.now();
+    for (let i = 0; i < 200; i++) assert.equal(isPathIgnoredByRules(`dir/${"a".repeat(60)}`, false, rules), false);
+    const ms = performance.now() - start;
+    assert.ok(ms < 1500, `用了 ${Math.round(ms)} ms`);
+    assert.equal(isPathIgnoredByRules(`${"a".repeat(60)}!`, false, rules), true);
+  });
+});
