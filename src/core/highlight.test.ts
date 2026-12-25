@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeLineStates, detectLanguage, languageDisplayName, tokenizeLine } from "./highlight.ts";
+import { computeLineStates, detectLanguage, languageDisplayName, resolveFenceLanguage, tokenizeLine } from "./highlight.ts";
 
 describe("代码高亮器（零依赖主题词法切分）", () => {
   it("按扩展名和特殊文件名识别语言", () => {
@@ -86,5 +86,32 @@ describe("代码高亮器（零依赖主题词法切分）", () => {
     const t4 = tokenizeLine(lines[4]!, "ts", states[4] as 0 | 1 | 2);
     assert.equal(t4[0]?.type, "str");
     assert.equal(t4.find((t) => t.text === "const")?.type, "kw");
+  });
+
+  it("TSX / JSX 里连着的结束标签不被当成正则；箭头函数、赋值后面的正则照旧认", () => {
+    const jsx = tokenizeLine("<li><a>x</a></li>", "ts", 0);
+    assert.equal(jsx.some((t) => t.type === "str"), false, JSON.stringify(jsx));
+    assert.equal(tokenizeLine("<a href={u}>/docs</a>", "ts", 0).some((t) => t.type === "str"), false);
+    assert.equal(tokenizeLine("list.filter((s) => /re/.test(s))", "ts", 0).find((t) => t.type === "str")?.text, "/re/");
+    assert.equal(tokenizeLine("const re = /a+b/gi;", "ts", 0).find((t) => t.type === "str")?.text, "/a+b/gi");
+    // 预扫描用的是同一个判断：结束标签后面的反引号不被吞进「正则」
+    assert.deepEqual(Array.from(computeLineStates(["<li><a>x</a></li>; const t = `open", "still"], "ts")), [0, 2]);
+  });
+
+  it("预扫描跳过超长的行：一行里几万个像正则开头的 / 不再每个都扫到行尾", () => {
+    const evil = "(/[".repeat(60000);
+    const start = performance.now();
+    const states = computeLineStates([evil, "const t = `open", "still"], "ts");
+    const ms = performance.now() - start;
+    assert.ok(ms < 1500, `用了 ${Math.round(ms)} ms`);
+    assert.deepEqual(Array.from(states), [0, 0, 2]);
+    // 超长行不改变状态：前面开着的块注释照样延续到它后面
+    assert.deepEqual(Array.from(computeLineStates(["/* open", evil, "x */ const a = 1;", "const b = 2;"], "ts")), [0, 1, 1, 0]);
+  });
+
+  it("围栏语言名只认表里自己的键，constructor / __proto__ 这类回纯文本", () => {
+    for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"])
+      assert.equal(resolveFenceLanguage(name), "plain", name);
+    assert.equal(resolveFenceLanguage(" TypeScript "), "ts");
   });
 });

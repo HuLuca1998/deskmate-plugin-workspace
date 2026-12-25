@@ -63,7 +63,11 @@ const FENCE_LANG: Record<string, LanguageId> = {
   c: "c", cpp: "c", "c++": "c", java: "c", swift: "c", kt: "c", diff: "diff", patch: "diff",
 };
 
-export const resolveFenceLanguage = (lang: string): LanguageId => FENCE_LANG[lang.trim().toLowerCase()] ?? "plain";
+/** 围栏上写的语言名来自文件内容：只认表里自己的键（```constructor、```__proto__ 不能查到原型上的东西） */
+export const resolveFenceLanguage = (lang: string): LanguageId => {
+  const key = lang.trim().toLowerCase();
+  return Object.hasOwn(FENCE_LANG, key) ? (FENCE_LANG[key] ?? "plain") : "plain";
+};
 export const usesCBlockComments = (lang: LanguageId): boolean =>
   lang === "ts" || lang === "css" || lang === "rust" || lang === "go" || lang === "c" || lang === "json";
 

@@ -11,8 +11,12 @@ function canStartRegex(line, pos) {
     if (k < 0)
         return true;
     const ch = line[k] ?? "";
-    if ("([,{;:!&=|?+-*%^~<>".includes(ch))
+    if ("([,{;:!&=|?+-*%^~".includes(ch))
         return true;
+    // `<`、`>` 不算：TSX / JSX 里 `<li><a>x</a></li>` 的 `</a>` 会被当成正则，把到下一个 `/` 为止都染成字符串。
+    // 箭头函数后面的照旧算（`s => /re/.test(s)`）
+    if (ch === ">")
+        return line[k - 1] === "=";
     if (!/[A-Za-z0-9_$]/.test(ch))
         return false;
     let start = k;
@@ -52,6 +56,9 @@ export function computeLineStates(lines, lang) {
     for (let i = 0; i < lines.length; i++) {
         states[i] = state;
         const line = lines[i] ?? "";
+        // 超长的行 tokenizeLine 本来就不染色；这里也别逐字扫——一行里几万个「像正则开头」的 / 每个都要扫到行尾
+        if (line.length > MAX_HIGHLIGHT_LINE_LENGTH)
+            continue;
         for (let pos = 0; pos < line.length;) {
             if (state === 1) {
                 const end = line.indexOf(closeMark, pos);
