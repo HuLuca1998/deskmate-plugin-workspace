@@ -5,7 +5,6 @@
  * - 切文件时向同对话广播 active-file，并按「对话 + 视图」在 ctx.data 记住状态（LRU 50）。
  */
 import { isValidCommitOid } from "../core/branch-history.js";
-import { clampPopoverLeft } from "../core/files-state.js";
 import { baseName, formatApiError, normalizeRelPath, shortOid } from "../core/format.js";
 import { classifyGitStatus } from "../core/git-status.js";
 import { isMarkdownFile } from "../core/markdown.js";
@@ -14,8 +13,9 @@ import { ACTIVE_FILE_QUERY_TOPIC, ACTIVE_FILE_TOPIC, parsePreviewSessionState, P
 import { readSettings } from "../core/settings.js";
 import { connect } from "../sdk/deskmate.js";
 import { createWorkspace } from "../sdk/workspace.js";
+import { FloatingContextMenu } from "./context-menu.js";
 import { el, icon, iconButton } from "./icons.js";
-import { buildStateView, currentSelectionText, dismissPopover, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
+import { buildStateView, currentSelectionText, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.js";
 import { PreviewBreadcrumbs } from "./preview-crumbs.js";
 import { disposeLoadedPreview, loadPreview, PreviewStageView } from "./preview-stage.js";
 const NARROW_BAR_WIDTH = 420;
@@ -34,7 +34,8 @@ let restoredState;
 let previewToken = 0;
 let previewAbort = null;
 let isNarrowBar = window.innerWidth < NARROW_BAR_WIDTH;
-let morePopover = null;
+/** 窄的时候换行和刷新收在这个菜单里：用共用的浮层容器，只用键盘的人也够得着 */
+const moreMenu = new FloatingContextMenu();
 const app = el("div", "app-shell preview-shell");
 const topbar = el("header", "view-bar preview-bar");
 const topActions = el("div", "view-bar-actions");
@@ -91,13 +92,14 @@ const refreshCurrent = () => {
     void host.requestGitStatus(0, 0);
 };
 const refreshBtn = iconButton("refresh", "刷新当前文件与改动", refreshCurrent);
-const moreBtn = iconButton("more", "更多预览选项", (ev) => {
-    ev.stopPropagation();
-    if (morePopover)
-        closeMoreMenu();
+const moreBtn = iconButton("more", "更多预览选项", () => {
+    if (moreMenu.openedBy(moreBtn))
+        moreMenu.close(true);
     else
         openMoreMenu();
 });
+moreBtn.setAttribute("aria-haspopup", "menu");
+moreBtn.setAttribute("aria-expanded", "false");
 const onUserInteract = () => {
     const next = pauseFollowOnInteraction(followState);
     if (next !== followState) {
@@ -365,8 +367,6 @@ function openMoreMenu() {
     const pop = el("div", "menu-popover");
     pop.setAttribute("role", "menu");
     const rect = moreBtn.getBoundingClientRect();
-    pop.style.left = `${clampPopoverLeft(rect.right - 172, window.innerWidth, 172)}px`;
-    pop.style.top = `${rect.bottom + 4}px`;
     if (canToggleWordWrap()) {
         const wrapItem = Object.assign(el("button", "menu-item"), { type: "button" });
         wrapItem.setAttribute("role", "menuitemcheckbox");
@@ -382,18 +382,11 @@ function openMoreMenu() {
     refItem.append(icon("refresh", "ic-xs"), el("span", "menu-item-label", "刷新当前文件"));
     refItem.addEventListener("click", () => { closeMoreMenu(); refreshCurrent(); });
     pop.appendChild(refItem);
-    document.body.appendChild(pop);
-    morePopover = pop;
+    moreMenu.open(pop, { x: rect.right - 172, y: rect.bottom + 4, minWidth: 172, trigger: moreBtn });
 }
+/** 选了菜单里的一项：关掉，焦点还给「更多」按钮 */
 function closeMoreMenu(immediate = false) {
-    if (!morePopover)
-        return;
-    const pop = morePopover;
-    morePopover = null;
-    if (immediate)
-        pop.remove();
-    else
-        dismissPopover(pop);
+    moreMenu.close(!immediate, immediate);
 }
 function renderCurrent(preserveScroll, animateSwap, overrideScrollTop) {
     if (!currentFilePath) {
@@ -509,16 +502,6 @@ const offQuery = ctx.onMessage(ACTIVE_FILE_QUERY_TOPIC, (raw) => {
     if (o.session === host.session && o.project === host.project && currentFilePath)
         broadcastActiveFile();
 });
-const onDocClick = (ev) => {
-    if (morePopover && !morePopover.contains(ev.target) && ev.target !== moreBtn)
-        closeMoreMenu();
-};
-const onKeyDown = (ev) => { if (ev.key === "Escape") {
-    crumbs.close();
-    closeMoreMenu();
-} };
-document.addEventListener("click", onDocClick);
-document.addEventListener("keydown", onKeyDown);
 const stopSize = observeSize(app, ctx, ({ width, height }) => {
     const narrow = width < NARROW_BAR_WIDTH;
     if (narrow !== isNarrowBar) {
@@ -548,9 +531,7 @@ window.addEventListener("pagehide", (event) => {
     stateBucket.dispose();
     crumbs.dispose();
     stageView.dispose();
-    closeMoreMenu(true);
-    document.removeEventListener("click", onDocClick);
-    document.removeEventListener("keydown", onKeyDown);
+    moreMenu.dispose();
     host.dispose();
 });
 topActions.append(backWorkingBtn, fileViewSeg, mdSeg, followBtn, wrapBtn, refreshBtn, moreBtn);

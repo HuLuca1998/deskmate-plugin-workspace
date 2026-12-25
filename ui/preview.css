@@ -194,8 +194,7 @@
   from { transform: translateX(-100%); }
   to { transform: translateX(250%); }
 }
-/* 信息卡上的动作（重新读取、用默认应用打开、在访达中显示） */
-.state-actions { display: flex; align-items: center; justify-content: center; gap: 4px; }
+
 .preview-body {
   flex: 1;
   min-height: 0;

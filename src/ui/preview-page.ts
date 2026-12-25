@@ -5,7 +5,6 @@
  * - 切文件时向同对话广播 active-file，并按「对话 + 视图」在 ctx.data 记住状态（LRU 50）。
  */
 import { isValidCommitOid } from "../core/branch-history.ts";
-import { clampPopoverLeft } from "../core/files-state.ts";
 import { baseName, formatApiError, normalizeRelPath, shortOid } from "../core/format.ts";
 import { classifyGitStatus, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { isMarkdownFile } from "../core/markdown.ts";
@@ -20,8 +19,9 @@ import {
 import { readSettings, type WorkspaceSettings } from "../core/settings.ts";
 import { connect, type OpenEvent, type PluginContext, type WorkspaceInvalidation } from "../sdk/deskmate.ts";
 import { createWorkspace } from "../sdk/workspace.ts";
+import { FloatingContextMenu } from "./context-menu.ts";
 import { el, icon, iconButton } from "./icons.ts";
-import { buildStateView, currentSelectionText, dismissPopover, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
+import { buildStateView, currentSelectionText, observeSize, PersistedBucket, SessionViewHost } from "./page-runtime.ts";
 import { PreviewBreadcrumbs } from "./preview-crumbs.ts";
 import { disposeLoadedPreview, loadPreview, PreviewStageView, type LoadedPreview, type MarkdownViewMode, type PreviewTab } from "./preview-stage.ts";
 
@@ -42,7 +42,8 @@ let restoredState: PreviewSessionState | undefined;
 let previewToken = 0;
 let previewAbort: AbortController | null = null;
 let isNarrowBar = window.innerWidth < NARROW_BAR_WIDTH;
-let morePopover: HTMLElement | null = null;
+/** 窄的时候换行和刷新收在这个菜单里：用共用的浮层容器，只用键盘的人也够得着 */
+const moreMenu = new FloatingContextMenu();
 
 const app = el("div", "app-shell preview-shell");
 const topbar = el("header", "view-bar preview-bar");
@@ -102,11 +103,12 @@ const refreshCurrent = () => {
   void host.requestGitStatus(0, 0);
 };
 const refreshBtn = iconButton("refresh", "刷新当前文件与改动", refreshCurrent);
-const moreBtn = iconButton("more", "更多预览选项", (ev) => {
-  ev.stopPropagation();
-  if (morePopover) closeMoreMenu();
+const moreBtn = iconButton("more", "更多预览选项", () => {
+  if (moreMenu.openedBy(moreBtn)) moreMenu.close(true);
   else openMoreMenu();
 });
+moreBtn.setAttribute("aria-haspopup", "menu");
+moreBtn.setAttribute("aria-expanded", "false");
 
 const onUserInteract = () => {
   const next = pauseFollowOnInteraction(followState);
@@ -359,8 +361,6 @@ function openMoreMenu(): void {
   const pop = el("div", "menu-popover");
   pop.setAttribute("role", "menu");
   const rect = moreBtn.getBoundingClientRect();
-  pop.style.left = `${clampPopoverLeft(rect.right - 172, window.innerWidth, 172)}px`;
-  pop.style.top = `${rect.bottom + 4}px`;
 
   if (canToggleWordWrap()) {
     const wrapItem = Object.assign(el("button", "menu-item"), { type: "button" });
@@ -377,14 +377,12 @@ function openMoreMenu(): void {
   refItem.addEventListener("click", () => { closeMoreMenu(); refreshCurrent(); });
   pop.appendChild(refItem);
 
-  document.body.appendChild(pop);
-  morePopover = pop;
+  moreMenu.open(pop, { x: rect.right - 172, y: rect.bottom + 4, minWidth: 172, trigger: moreBtn });
 }
 
+/** 选了菜单里的一项：关掉，焦点还给「更多」按钮 */
 function closeMoreMenu(immediate = false): void {
-  if (!morePopover) return;
-  const pop = morePopover; morePopover = null;
-  if (immediate) pop.remove(); else dismissPopover(pop);
+  moreMenu.close(!immediate, immediate);
 }
 
 function renderCurrent(preserveScroll: boolean, animateSwap: boolean, overrideScrollTop?: number): void {
@@ -495,12 +493,6 @@ const offQuery = ctx.onMessage(ACTIVE_FILE_QUERY_TOPIC, (raw) => {
   const o = raw as Record<string, unknown>;
   if (o.session === host.session && o.project === host.project && currentFilePath) broadcastActiveFile();
 });
-const onDocClick = (ev: MouseEvent) => {
-  if (morePopover && !morePopover.contains(ev.target as Node) && ev.target !== moreBtn) closeMoreMenu();
-};
-const onKeyDown = (ev: KeyboardEvent) => { if (ev.key === "Escape") { crumbs.close(); closeMoreMenu(); } };
-document.addEventListener("click", onDocClick);
-document.addEventListener("keydown", onKeyDown);
 
 const stopSize = observeSize(app, ctx, ({ width, height }) => {
   const narrow = width < NARROW_BAR_WIDTH;
@@ -520,9 +512,7 @@ const offSettings = ctx.settings.onChange((values) => {
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   previewAbort?.abort(); disposeLoadedPreview(currentLoaded); offQuery(); offSettings(); stopSize(); stateBucket.dispose();
-  crumbs.dispose(); stageView.dispose(); closeMoreMenu(true);
-  document.removeEventListener("click", onDocClick);
-  document.removeEventListener("keydown", onKeyDown);
+  crumbs.dispose(); stageView.dispose(); moreMenu.dispose();
   host.dispose();
 });
 

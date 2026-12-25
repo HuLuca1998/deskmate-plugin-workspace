@@ -4,10 +4,9 @@
  * - 窄宽（< 420px）时把前面的祖先目录折叠为 `…`，点 `…` 展开祖先目录菜单可逐级定位；
  * - 超长文件名采用响应式中间截断，悬停始终展示完整项目相对路径。
  */
-import { clampPopoverLeft } from "../core/files-state.ts";
 import { buildBreadcrumbs, splitFileNameForEllipsis, type BreadcrumbSegment } from "../core/format.ts";
+import { FloatingContextMenu } from "./context-menu.ts";
 import { el, icon } from "./icons.ts";
-import { dismissPopover } from "./page-runtime.ts";
 
 export interface PreviewCrumbsCallbacks {
   onLocateDir: (dirPath: string) => void;
@@ -20,19 +19,15 @@ export class PreviewBreadcrumbs {
   private lastPath = "";
   private commitOid: string | null = null;
   private compact = false;
-  private popover: HTMLElement | null = null;
-  private readonly onDocClick: (ev: MouseEvent) => void;
+  /** 祖先目录菜单：键盘、夹在视口里、关掉后焦点还回去都由共用的浮层容器管 */
+  private readonly menu = new FloatingContextMenu();
 
   constructor(callbacks: PreviewCrumbsCallbacks) {
     this.callbacks = callbacks;
     this.rootEl.setAttribute("aria-label", "当前文件路径");
-    this.onDocClick = (ev) => {
-      if (this.popover && !this.popover.contains(ev.target as Node)) this.close();
-    };
-    document.addEventListener("click", this.onDocClick);
   }
 
-  get isOpen(): boolean { return this.popover !== null; }
+  get isOpen(): boolean { return this.menu.isOpen; }
 
   setCompact(compact: boolean): void {
     if (this.compact === compact) return;
@@ -41,16 +36,11 @@ export class PreviewBreadcrumbs {
   }
 
   close(immediate = false): void {
-    if (!this.popover) return;
-    const pop = this.popover;
-    this.popover = null;
-    if (immediate) pop.remove();
-    else dismissPopover(pop);
+    this.menu.close(false, immediate);
   }
 
   dispose(): void {
-    this.close(true);
-    document.removeEventListener("click", this.onDocClick);
+    this.menu.dispose();
   }
 
   render(filePath: string, commitOid: string | null = null): void {
@@ -75,9 +65,10 @@ export class PreviewBreadcrumbs {
       dots.textContent = "…";
       dots.title = `祖先目录：${hiddenSegs[hiddenSegs.length - 1]!.path}（点击选择在树里定位）`;
       dots.setAttribute("aria-label", "展开祖先目录并在文件树中定位");
-      dots.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        if (this.popover) this.close();
+      dots.setAttribute("aria-haspopup", "menu");
+      dots.setAttribute("aria-expanded", "false");
+      dots.addEventListener("click", () => {
+        if (this.menu.openedBy(dots)) this.menu.close(true);
         else this.openAncestorsMenu(dots, hiddenSegs);
       });
       this.rootEl.append(dots, el("span", "crumb-sep", "/"));
@@ -116,8 +107,6 @@ export class PreviewBreadcrumbs {
     const pop = el("div", "menu-popover");
     pop.setAttribute("role", "menu");
     const rect = anchor.getBoundingClientRect();
-    pop.style.left = `${clampPopoverLeft(rect.left, window.innerWidth, 210)}px`;
-    pop.style.top = `${rect.bottom + 4}px`;
 
     for (const seg of ancestors) {
       const btn = document.createElement("button");
@@ -126,12 +115,11 @@ export class PreviewBreadcrumbs {
       btn.setAttribute("role", "menuitem");
       btn.append(icon("folder", "ic-xs"), el("span", "menu-item-label mono", seg.path));
       btn.addEventListener("click", () => {
-        this.close();
+        this.menu.close(true);
         this.callbacks.onLocateDir(seg.path);
       });
       pop.appendChild(btn);
     }
-    document.body.appendChild(pop);
-    this.popover = pop;
+    this.menu.open(pop, { x: rect.left, y: rect.bottom + 4, minWidth: 210, trigger: anchor });
   }
 }
