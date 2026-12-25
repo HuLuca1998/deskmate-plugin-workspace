@@ -27,7 +27,10 @@ export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git:
       reveal: (project, path) => call("workspace.reveal", { project, path }),
       async contentUrl(project, path) {
         const { mime, base64 } = await call<{ mime: string; base64: string }>("workspace.content", { project, path });
-        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        // 4 MiB 的图片是几百万个字节：直接循环，不为每个字节调一次回调
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         return URL.createObjectURL(new Blob([bytes], { type: mime }));
       },
       watch(project, fn, opts) {
@@ -51,11 +54,19 @@ export function createWorkspace(ctx: Transport): { workspace: WorkspaceApi; git:
               project, token, ...(interest.dirs?.length ? { dirs: interest.dirs.slice(0, 900) } : {}), ...(interest.files?.length ? { files: interest.files.slice(0, 100) } : {}),
             });
             if (!active) return;
+            const before = { token, first };
             token = result.token;
-            // 第一次：补上没在看的这段时间（和原来登记监听后的那一次一样）
-            if (first) { first = false; fn(resync(0)); }
-            else if (result.resync) fn(resync(1));
-            else if (result.changed) fn({ project, epoch: 1, seq: ++seq, dirsOnly: false, resyncRequired: false, ...result.changed });
+            try {
+              // 第一次：补上没在看的这段时间（和原来登记监听后的那一次一样）
+              if (first) { first = false; fn(resync(0)); }
+              else if (result.resync) fn(resync(1));
+              else if (result.changed) fn({ project, epoch: 1, seq: ++seq, dirsOnly: false, resyncRequired: false, ...result.changed });
+            } catch (error) {
+              // 页面的回调抛错：这次变化没处理成。token 退回去，下一次还会报同一个变化，不然它就丢了。
+              // 这不是查询出错，不用退到慢的重试间隔
+              ({ token, first } = before);
+              console.warn("[workspace] 处理文件变化时出错", error);
+            }
           } catch {
             delay = WATCH_RETRY_MS;
           }

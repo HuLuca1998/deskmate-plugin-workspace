@@ -86,6 +86,15 @@ describe("format 与 settings 工具函数", () => {
     assert.equal(formatBytes(2048), "2.0 KB");
     assert.equal(formatRelativeTime(1000, 1020), "刚刚");
     assert.equal(formatRelativeTime(1000, 1000 + 7200), "2 小时前");
+    // 进位边界：四舍五入后到了 1024 的升一级，不写「1024.0 KB」
+    assert.equal(formatBytes(1024 * 1024 - 1), "1.00 MB");
+    assert.equal(formatBytes(1024 * 1024 * 1024 - 1), "1.00 GB");
+    assert.equal(formatBytes(1536), "1.5 KB");
+    assert.equal(formatBytes(5 * 1024 * 1024), "5.00 MB");
+    // 坏时间不写「NaN 年前」；360～364 天不写「12 个月前」
+    assert.equal(formatRelativeTime(Number.NaN, 5000), "");
+    assert.equal(formatRelativeTime(0, 364 * 86400), "11 个月前");
+    assert.equal(formatRelativeTime(0, 365 * 86400), "1 年前");
   });
 
   it("readSettings 缺省和非法类型回退默认值", () => {

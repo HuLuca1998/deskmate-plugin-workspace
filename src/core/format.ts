@@ -147,23 +147,27 @@ export function buildBreadcrumbs(relPath: string): BreadcrumbSegment[] {
   return out;
 }
 
-/** 人性化字节数。 */
+/** 人性化字节数。四舍五入后到了 1024 的进一级单位（1048575 不写成「1024.0 KB」）。 */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  const units: [string, number][] = [["KB", 1], ["MB", 2], ["GB", 2]];
+  let value = bytes / 1024;
+  let u = 0;
+  while (u < units.length - 1 && Number(value.toFixed(units[u]![1])) >= 1024) { value /= 1024; u++; }
+  return `${value.toFixed(units[u]![1])} ${units[u]![0]}`;
 }
 
-/** Unix 秒 → 紧凑中文相对时间。 */
+/** Unix 秒 → 紧凑中文相对时间。时间不是个数（坏数据）回空串，不写「NaN 年前」。 */
 export function formatRelativeTime(unixSec: number, nowSec = Math.floor(Date.now() / 1000)): string {
+  if (!Number.isFinite(unixSec) || !Number.isFinite(nowSec)) return "";
   const diff = Math.max(0, nowSec - unixSec);
   if (diff < 60) return "刚刚";
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
   if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
-  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))} 个月前`;
+  // 360～364 天按 30 天一个月算是「12 个月前」：封顶 11
+  if (diff < 86400 * 365) return `${Math.min(11, Math.floor(diff / (86400 * 30)))} 个月前`;
   return `${Math.floor(diff / (86400 * 365))} 年前`;
 }
 

@@ -109,7 +109,7 @@ export const TOOL_SPECS = [
     name: "show_changes",
     title: "在预览视图看改动",
     description:
-      "Show the owner the uncommitted Git changes of one file (working tree vs HEAD) in this conversation's Preview view. Call it when the owner asks what changed in a file, or to review an edit you just made.",
+      "Show the owner the uncommitted Git changes of one file in this conversation's Preview view: its unstaged changes, or its staged ones when nothing is unstaged (never both at once). Call it when the owner asks what changed in a file, or to review an edit you just made.",
     effect: "local",
     inputSchema: { type: "object", properties: { path: PATH }, required: ["path"] },
   },
@@ -188,12 +188,15 @@ export function readViewReport(raw: unknown): ViewReport | undefined {
   }
   const project = str(r.project);
   if (!project) return undefined;
+  // 行号要是「从第几行到第几行」：倒着的、不是正整数的都不收；路径、提交号有长度和样子的上限
   const lines =
-    Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && n >= 1)
+    Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isSafeInteger(n) && n >= 1) && r.lines[0] <= r.lines[1]
       ? (r.lines as [number, number])
       : undefined;
-  const path = str(r.path);
-  const commitOid = str(r.commitOid);
+  const rawPath = str(r.path);
+  const path = rawPath && rawPath.length <= 4096 ? rawPath : undefined;
+  const rawOid = str(r.commitOid);
+  const commitOid = rawOid && /^[0-9a-f]{7,64}$/i.test(rawOid) ? rawOid : undefined;
   const selection = typeof r.selection === "string" && r.selection ? r.selection.slice(0, 4000) : undefined;
   return {
     session,

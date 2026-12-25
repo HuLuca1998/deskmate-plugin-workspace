@@ -117,6 +117,13 @@ test("current_view 按对话 session 隔离，绝不串对话，并按选区与�
     assert.equal(readViewReport(bad), undefined);
   }
   assert.equal(readViewReport({ session: "s1", view: "preview", project: "p", lines: [0, 2] })?.lines, undefined);
+  // 倒着的行号、太长的路径、不像提交号的提交号：不收
+  const base = { session: "s1", view: "preview", project: "p" };
+  assert.equal(readViewReport({ ...base, lines: [9, 3] })?.lines, undefined);
+  assert.deepEqual(readViewReport({ ...base, lines: [3, 9] })?.lines, [3, 9]);
+  assert.equal(readViewReport({ ...base, path: "x".repeat(5000) })?.path, undefined);
+  assert.equal(readViewReport({ ...base, commitOid: "not-an-oid; rm -rf" })?.commitOid, undefined);
+  assert.equal(readViewReport({ ...base, commitOid: "A1B2C3D4" })?.commitOid, "A1B2C3D4");
 });
 
 test("宿主存着的视图状态：只认对得上视图、还在看的；对话按读的那个算", () => {

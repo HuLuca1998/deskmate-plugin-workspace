@@ -71,3 +71,30 @@ test("watch 定时问 workspace.changes：带回上次的 token、每次现取�
   });
   assert.equal(notices.length, 2, "出错那次不回调");
 });
+
+test("watch：页面的回调抛错时这次变化不算处理过，下一次还会报同一个（token 退回去）", async () => {
+  const sent: unknown[] = [];
+  const { workspace } = createWorkspace({
+    async call<T>(_method: string, params: unknown) {
+      const token = (params as { token: unknown }).token;
+      sent.push(token);
+      // 后台：带着 t1 来就说变了、给 t2；带着 t2 来说没变
+      if (token === null) return { token: "t1", changed: null } as T;
+      if (token === "t1") return { token: "t2", changed: { invalidatedDirs: [""], invalidatedFiles: [], git: { worktree: false, shared: false } } } as T;
+      return { token: "t2", changed: null } as T;
+    },
+  });
+  let seen = 0;
+  const handled: WorkspaceInvalidation[] = [];
+  const off = workspace.watch("p", (n) => {
+    if (n.resyncRequired) return;
+    // 第一次处理这个变化时抛错
+    if (++seen === 1) throw new Error("render failed");
+    handled.push(n);
+  }, { intervalMs: 5 });
+  for (let i = 0; i < 400 && handled.length < 1; i++) await pause(5);
+  off();
+  assert.equal(handled.length, 1, "抛错那次之后同一个变化又来了一次");
+  assert.deepEqual(handled[0]?.invalidatedDirs, [""]);
+  assert.deepEqual(sent.slice(0, 3), [null, "t1", "t1"]);
+});

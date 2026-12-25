@@ -38,7 +38,7 @@
     {
       "name": "show_changes",
       "title": "在预览视图看改动",
-      "description": "Show the owner the uncommitted Git changes of one file (working tree vs HEAD) in this conversation's Preview view. Call it when the owner asks what changed in a file, or to review an edit you just made.",
+      "description": "Show the owner the uncommitted Git changes of one file in this conversation's Preview view: its unstaged changes, or its staged ones when nothing is unstaged (never both at once). Call it when the owner asks what changed in a file, or to review an edit you just made.",
       "effect": "local",
       "inputSchema": {
         "type": "object",
