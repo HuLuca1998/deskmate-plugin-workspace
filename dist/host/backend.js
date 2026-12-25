@@ -124,6 +124,7 @@ export function workspaceCommands() {
     query("diff", (g, repo, r) => g.diff(repo, text(r.path, "path"), {
         staged: boolean(r.staged, "staged"),
         commit: r.commit === undefined ? undefined : text(r.commit, "commit"),
+        origPath: r.origPath === undefined ? undefined : text(r.origPath, "origPath"),
     }));
     // 写操作（adr-025）：联网的长命令，清单里放宽了超时；页面的 call 一直等到它做完
     handle("git.update", async (r, ctx) => {

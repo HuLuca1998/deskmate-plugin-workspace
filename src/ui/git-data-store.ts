@@ -15,6 +15,7 @@ import {
 import { classifyGitStatus, summarizeBranch, type BranchSummary, type ClassifiedGitStatus } from "../core/git-status.ts";
 import { hasMoreCommitPages } from "../core/git-view.ts";
 import { findCommitByOid } from "../core/open-follow.ts";
+import { isTooLargeError } from "../sdk/deskmate.ts";
 import type {
   GitPushPreview, WorkspaceGitApi, WorkspaceCommit, WorkspaceCommitDetail, WorkspaceNumstat, WorkspaceRef,
   WorkspaceRepo, WorkspaceStash, WorkspaceStatus, WorkspaceWorktree,
@@ -398,7 +399,11 @@ export class GitDataStore {
       onUpdate(oid, this.detailFilesState);
     } catch (err) {
       if (token !== this.filesToken || projectId !== this.getProject()) return;
-      this.detailFilesState = { status: "error", message: formatApiError(err, "读取变更文件失败。") };
+      // 后台在列表不全（输出过 8 MiB）时不给半份
+      this.detailFilesState = {
+        status: "error",
+        message: isTooLargeError(err) ? "这次提交改的文件太多，列不全。" : formatApiError(err, "读取变更文件失败。"),
+      };
       onUpdate(oid, this.detailFilesState);
     }
   }

@@ -22,6 +22,18 @@ export function planCommitBranchesView(opts) {
         seen.add(name);
         list.push(name);
     }
+    // 后台没查出来（分支太多、超时，branchesTotal 是 -1）：照实说，不能写成「不在任何分支中」
+    if (opts.branchesTotal < 0 && list.length === 0) {
+        return {
+            total: 0,
+            headerText: "所属分支没查出来（分支太多或查询超时）",
+            shown: [],
+            canExpand: false,
+            canCollapse: false,
+            overflowCount: 0,
+            overflowNote: null,
+        };
+    }
     const total = Math.max(list.length, Math.max(0, Math.floor(opts.branchesTotal)));
     if (total === 0) {
         return {

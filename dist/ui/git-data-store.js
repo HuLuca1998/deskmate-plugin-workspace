@@ -9,6 +9,7 @@ import { formatBatchUpdateSummary, formatGitWriteError, formatPushResult, format
 import { classifyGitStatus, summarizeBranch } from "../core/git-status.js";
 import { hasMoreCommitPages } from "../core/git-view.js";
 import { findCommitByOid } from "../core/open-follow.js";
+import { isTooLargeError } from "../sdk/deskmate.js";
 export const LOG_PAGE_SIZE = 50;
 const COMMIT_SEARCH_BATCH = 200;
 const COMMIT_SEARCH_MAX_BATCHES = 5;
@@ -387,7 +388,11 @@ export class GitDataStore {
         catch (err) {
             if (token !== this.filesToken || projectId !== this.getProject())
                 return;
-            this.detailFilesState = { status: "error", message: formatApiError(err, "读取变更文件失败。") };
+            // 后台在列表不全（输出过 8 MiB）时不给半份
+            this.detailFilesState = {
+                status: "error",
+                message: isTooLargeError(err) ? "这次提交改的文件太多，列不全。" : formatApiError(err, "读取变更文件失败。"),
+            };
             onUpdate(oid, this.detailFilesState);
         }
     }

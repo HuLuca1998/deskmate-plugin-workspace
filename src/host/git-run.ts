@@ -134,6 +134,18 @@ export async function runGit(
 }
 
 /**
+ * 输出被截断时最后一条记录是半截的（半个路径、半句说明）：按记录分隔符把它切掉，前面完整的照用。
+ * 没截断原样返回。
+ */
+export function wholeRecords(
+  out: { stdout: Buffer; truncated: boolean },
+  separator: number,
+): Buffer {
+  if (!out.truncated) return out.stdout;
+  return out.stdout.subarray(0, out.stdout.lastIndexOf(separator) + 1);
+}
+
+/**
  * 从 git 的报错输出里挑给主人看的那一句。以前取最后一行，推送被拒时最后一行是
  * 「hint: See the 'Note about fast-forwards' …」这种提示，真正的原因（! [rejected]、fatal:、error:）在前面。
  * 先找说原因的行，没有再退到最后一行不是 hint 的。

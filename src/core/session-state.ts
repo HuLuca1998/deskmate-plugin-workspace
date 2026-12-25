@@ -107,7 +107,7 @@ export function parsePreviewSessionState(raw: unknown): PreviewSessionState {
   const o = raw as Record<string, unknown>;
   const filePath = cleanStr(o.filePath);
   const rawCommit = cleanStr(o.commitOid);
-  const commitOid = rawCommit && /^[0-9a-f]{7,40}$/.test(rawCommit) ? rawCommit : undefined;
+  const commitOid = rawCommit && /^[0-9a-f]{7,64}$/.test(rawCommit) ? rawCommit : undefined;
   const tab = o.tab === "diff" ? "diff" : o.tab === "commit-file" && commitOid ? "commit-file" : "content";
   return {
     ...(filePath ? { filePath } : {}),

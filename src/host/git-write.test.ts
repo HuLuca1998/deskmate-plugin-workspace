@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { GitReader } from "./git.ts";
@@ -237,6 +237,15 @@ test("仓库配置里有能执行程序的东西：更新、预览、推送都�
   await assert.rejects(s.writer.push(s.repo, plan, false), unsafe);
   assert.equal(s.head(s.remote, "main") === plan.localOid, false);
   assert.throws(() => readFileSync(marker));
+});
+
+test("仓库配置大到读不全：没读到的那一段里可能藏着危险项，一律不联网", async (t) => {
+  const s = await setup(t);
+  // 9 MiB 的无害配置，危险项排在最后——只读前 8 MiB 是看不到它的
+  const junk = Array.from({ length: 9 * 1024 }, (_, i) => `\tk${i} = ${"x".repeat(1000)}\n`).join("");
+  appendFileSync(path.join(s.mine.root, ".git", "config"), `[junk]\n${junk}[core]\n\tsshCommand = false\n`);
+  await assert.rejects(s.writer.update(s.repo, "main"), apiCode(42206));
+  await assert.rejects(s.writer.pushPlan(s.repo, "main"), apiCode(42206));
 });
 
 test("子目录项目不给写", async (t) => {

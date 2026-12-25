@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { wholeRecords } from "./git-run.ts";
 import {
   parseLog,
   parseNumstat,
@@ -195,4 +196,16 @@ test("git 解析：真实 stash、numstat 改名及二进制文件", (t) => {
   ]);
   assert.deepEqual(parseNumstat(Buffer.from("bad\0")), []);
   assert.deepEqual(parseStashes(Buffer.from("bad\x1e")), []);
+});
+
+test("numstat 截断后切掉半截记录再解析：不会多出一个半个路径的文件，改名记录切在中间也不出假文件", () => {
+  const whole = Buffer.from("1\t0\ta.txt\x002\t1\t\0old.txt\0new.txt\x003\t3\tsrc/long/path.ts\0");
+  const parse = (bytes: number) =>
+    parseNumstat(wholeRecords({ stdout: whole.subarray(0, bytes), truncated: true }, 0)).map((n) => n.path);
+  // 不切直接解析：最后一条是半个路径
+  assert.deepEqual(parseNumstat(whole.subarray(0, whole.length - 5)).map((n) => n.path), ["a.txt", "new.txt", "src/long/pat"]);
+  assert.deepEqual(parse(whole.length - 5), ["a.txt", "new.txt"]);
+  // 切在改名记录的两个路径之间、切在改名记录的计数后面：都不算数
+  assert.deepEqual(parse(whole.indexOf("new.txt")), ["a.txt"]);
+  assert.deepEqual(parse(whole.indexOf("old.txt")), ["a.txt"]);
 });

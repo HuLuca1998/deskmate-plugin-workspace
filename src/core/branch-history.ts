@@ -15,8 +15,8 @@ export type HistoryTarget =
   | { kind: "branch"; ref: string; label: string; remote: boolean }
   | { kind: "worktree"; name: string; ref: string; label: string; detached: boolean };
 
-/** 宿主 git.commitFiles / git.diff(commit) 只接受 7~40 位小写十六进制提交号。 */
-const COMMIT_OID_RE = /^[0-9a-f]{7,40}$/;
+/** 后台 git.commit / git.commitFiles / git.diff(commit) 只接受 7~64 位小写十六进制提交号（sha256 仓库是 64 位）。 */
+const COMMIT_OID_RE = /^[0-9a-f]{7,64}$/;
 
 export function isValidCommitOid(oid: string | undefined): oid is string {
   return typeof oid === "string" && COMMIT_OID_RE.test(oid);

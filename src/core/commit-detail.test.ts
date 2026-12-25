@@ -26,6 +26,14 @@ describe("commit-detail 提交正文与所属分支纯逻辑", () => {
     );
   });
 
+  it("planCommitBranchesView：后台没查出来（branchesTotal 为 -1）照实说，不写成不在任何分支中", () => {
+    const unknown = planCommitBranchesView({ branches: [], branchesTotal: -1, expanded: false });
+    assert.match(unknown.headerText, /没查出来/);
+    assert.deepEqual(unknown.shown, []);
+    // 真的不在任何分支里还是原来的说法
+    assert.equal(planCommitBranchesView({ branches: [], branchesTotal: 0, expanded: false }).headerText, "不在任何分支中");
+  });
+
   it("planCommitBranchesView 在分支多于预览数时支持收起/展开，并在 branchesTotal 更大时说明截断", () => {
     const fifty = Array.from({ length: 50 }, (_, i) => (i === 0 ? "HEAD" : `feat/b-${i}`));
 

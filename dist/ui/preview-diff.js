@@ -8,7 +8,8 @@ export const DIFF_ROW_HEIGHT = 22;
 /** 共用 Diff 拉取与解析：自动处理未跟踪文件、普通/组合 diff 与冲突标记兜底。 */
 export async function fetchTargetDiff(api, projectId, target, signal) {
     if (target.section === "untracked") {
-        const t = await api.workspace.read(projectId, target.path);
+        // 和 git.diff 的上限一个口径：不为了显示「全部新增」把 8 MiB 的文件整个读回来
+        const t = await api.workspace.read(projectId, target.path, { maxBytes: 1024 ** 2 });
         if (signal?.aborted)
             return null;
         return {
@@ -18,7 +19,11 @@ export async function fetchTargetDiff(api, projectId, target, signal) {
             truncated: !t.binary && t.truncated,
         };
     }
-    const d = await api.git.diff(projectId, target.path, { staged: target.section === "staged" });
+    const d = await api.git.diff(projectId, target.path, {
+        staged: target.section === "staged",
+        // 改名的文件连改名前的路径一起比，不然整个文件显示成新增
+        ...(target.origPath ? { origPath: target.origPath } : {}),
+    });
     if (signal?.aborted)
         return null;
     let parsed = parseUnifiedDiff(d.patch);

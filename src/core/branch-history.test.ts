@@ -25,13 +25,14 @@ const mkCommit = (oid: string, parents: string[] = []): WorkspaceCommit => ({
 });
 
 describe("branch-history 纯逻辑", () => {
-  it("isValidCommitOid 严格校验 7~40 位小写十六进制", () => {
+  it("isValidCommitOid 严格校验 7~64 位小写十六进制（sha256 仓库的全哈希是 64 位）", () => {
     assert.equal(isValidCommitOid("a1b2c3d"), true);
     assert.equal(isValidCommitOid("0123456789abcdef0123456789abcdef01234567"), true);
     assert.equal(isValidCommitOid("a1b2c3"), false); // 6 位不够
     assert.equal(isValidCommitOid("A1B2C3D"), false); // 大写拒绝
     assert.equal(isValidCommitOid("-abc1234"), false); // 防选项注入
-    assert.equal(isValidCommitOid("0123456789abcdef0123456789abcdef012345678"), false); // 41 位超长
+    assert.equal(isValidCommitOid("a".repeat(64)), true); // sha256
+    assert.equal(isValidCommitOid("a".repeat(65)), false); // 65 位超长
     assert.equal(isValidCommitOid("main"), false);
     assert.equal(isValidCommitOid(undefined), false);
   });

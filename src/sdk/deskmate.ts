@@ -201,9 +201,9 @@ export interface WorkspaceGitApi {
   status(project: string): Promise<WorkspaceStatus>;
   /** 分页读取提交历史；ref 给分支名或提交号就看它的，不给是当前分支。 */
   log(project: string, opts?: { limit?: number; skip?: number; ref?: string }): Promise<WorkspaceCommit[]>;
-  /** 一次提交的详情：说明正文全文（超 64 KiB 截断）与包含它的分支列表（最多 50 个）。 */
+  /** 一次提交的详情：说明正文全文（超 64 KiB 截断）与包含它的分支列表（最多 50 个；branchesTotal 为 -1 是没查出来）。 */
   commit(project: string, opts: { commit: string }): Promise<WorkspaceCommitDetail>;
-  /** 某次提交改了哪些文件、各增删多少行；commit 是 7 到 40 位小写十六进制。 */
+  /** 某次提交改了哪些文件、各增删多少行；commit 是 7 到 64 位小写十六进制。 */
   commitFiles(project: string, opts: { commit: string }): Promise<WorkspaceNumstat[]>;
   refs(project: string): Promise<WorkspaceRef[]>;
   worktrees(project: string): Promise<WorkspaceWorktree[]>;
@@ -214,11 +214,14 @@ export interface WorkspaceGitApi {
   pushPreview(project: string, branch: string): Promise<GitPushPreviewResult>;
   pushCancel(requestId: string): Promise<void>;
   push(project: string, opts: { branch: string; force: boolean; requestId: string }): Promise<GitPushResult>;
-  /** 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动。 */
+  /**
+   * 读取一个项目相对路径的补丁；给了 commit 就是那次提交里这个文件的改动。
+   * 改名的文件带上改名前的路径（origPath），否则整个文件显示成新增。
+   */
   diff(
     project: string,
     path: string,
-    opts?: { staged?: boolean; commit?: string },
+    opts?: { staged?: boolean; commit?: string; origPath?: string },
   ): Promise<{ patch: string; truncated: boolean }>;
 }
 

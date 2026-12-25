@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { ApiError, ERRORS } from "./errors.ts";
 import type { RepoInfo } from "./git.ts";
 import { parseLog, parseNumstat } from "./git-parse.ts";
-import { runGit } from "./git-run.ts";
+import { runGit, wholeRecords } from "./git-run.ts";
 
 /**
  * Git 写操作第一批（docs/adr-025-Git写操作第一批.md）：更新（只快进）、推送、强制推送。
@@ -178,12 +178,17 @@ export class GitWriter {
           (await this.run(r, ["rev-list", "--count", ...args])).toString(),
         );
       const ahead = parseLog(
-        await this.run(r, [
-          "log",
-          "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
-          `--max-count=${PUSH_COMMITS_MAX}`,
-          ...range,
-        ]),
+        await this.run(
+          r,
+          [
+            "log",
+            "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
+            `--max-count=${PUSH_COMMITS_MAX}`,
+            ...range,
+          ],
+          "write",
+          0x1e,
+        ),
       );
       const base = remoteOid
         ? ((await this.oid(r, undefined, [
@@ -205,6 +210,7 @@ export class GitWriter {
             localOid,
           ],
           "diff",
+          0,
         ),
       );
       return {
@@ -336,7 +342,10 @@ export class GitWriter {
       let out: Buffer;
       try {
         out = await this.run(r, ["config", scope, "--includes", "--null", "--list"], "query");
-      } catch {
+      } catch (error) {
+        // 配置大到读不全：没读到的那一段里可能就有能执行程序的项，不放行
+        if (error instanceof ApiError && error.def === ERRORS.tooLarge)
+          throw new ApiError(ERRORS.gitUnsafeConfig, { key: `config ${scope}` });
         // 没开分工作树配置时 --worktree 读不了：--local 已经读全了
         if (scope === "--worktree") continue;
         throw new ApiError(ERRORS.gitFailed, { detail: "cannot read config" });
@@ -401,12 +410,20 @@ export class GitWriter {
     }
   }
 
+  /**
+   * 输出被截断（超过 8 MiB）时：给了 cut（记录分隔符）就切掉最后那条半截的记录，前面的照用——推送预览的提交、
+   * 文件列表本来就只显示前一段；没给就当出错，半截的输出不拿去判断（配置、引用、提交号）。
+   */
   private async run(
     r: RepoInfo,
     args: string[],
     kind: "query" | "diff" | "write" = "write",
+    cut?: number,
   ): Promise<Buffer> {
-    return (await runGit(kind, args, { ...this.options, cwd: r.root })).stdout;
+    const out = await runGit(kind, args, { ...this.options, cwd: r.root });
+    if (!out.truncated) return out.stdout;
+    if (cut === undefined) throw new ApiError(ERRORS.tooLarge);
+    return wholeRecords(out, cut);
   }
 
   private queued<T>(r: RepoInfo, job: () => Promise<T>): Promise<T> {

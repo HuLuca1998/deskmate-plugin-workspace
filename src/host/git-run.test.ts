@@ -3,7 +3,7 @@ import { chmodSync, existsSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { ApiError } from "./errors.ts";
-import { gitEnv, runGit } from "./git-run.ts";
+import { gitEnv, runGit, wholeRecords } from "./git-run.ts";
 import { apiCode, fixture } from "../../test/workspace-fixture.ts";
 
 test("git 环境：清除全部 GIT_*，保留普通环境和用户配置", () => {
@@ -178,4 +178,14 @@ test("git 配置：环境覆盖先清理再注入，支持含点和等号的驱�
     "filter.a.b=c.clean\n",
     "filter.a.b=c.required\nfalse",
   ]);
+});
+
+test("输出被截断：切掉最后那条半截的记录，没截断原样返回", () => {
+  const full = Buffer.from("1\t0\ta.txt\x002\t1\tsrc/b.ts\0");
+  assert.equal(wholeRecords({ stdout: full, truncated: false }, 0), full);
+  // 截在第二条记录的路径中间：只留第一条
+  const cut = full.subarray(0, full.length - 4);
+  assert.equal(wholeRecords({ stdout: cut, truncated: true }, 0).toString(), "1\t0\ta.txt\0");
+  // 一条完整的都没有
+  assert.equal(wholeRecords({ stdout: Buffer.from("1\t0\ta.t"), truncated: true }, 0).length, 0);
 });

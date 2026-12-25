@@ -2,7 +2,8 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { ApiError, ERRORS } from "./errors.js";
 import { parseLog, parseNumstat, parseRefs, parseStashes, parseStatus, parseWorktrees, } from "./git-parse.js";
-import { runGit } from "./git-run.js";
+import { runGit, wholeRecords } from "./git-run.js";
+import { BRANCH } from "./git-write.js";
 import { fileError, relativePath } from "./paths.js";
 /** 给插件看的仓库信息：只有两个判断，不带本机的绝对路径（adr-020 §2.4） */
 export function repoView(r) {
@@ -14,8 +15,8 @@ function prefixOf(r) {
         ? `${path.relative(r.toplevel, r.root).split(path.sep).join("/")}/`
         : "";
 }
-/** 提交号：7 到 40 位十六进制。别的写法（分支名、HEAD~1、带横杠的）一律不收，免得变成选项或别的引用 */
-const COMMIT = /^[0-9a-f]{7,40}$/;
+/** 提交号：7 到 64 位十六进制（sha256 仓库是 64 位）。别的写法（分支名、HEAD~1、带横杠的）一律不收，免得变成选项或别的引用 */
+const COMMIT = /^[0-9a-f]{7,64}$/;
 /** 「这个提交在哪些分支里」最多列多少个 */
 export const COMMIT_BRANCHES_MAX = 50;
 /** 看一次提交的改动的公共参数：不出提交说明，合并提交按第一个父提交比，不跑仓库配置里的外部程序 */
@@ -173,12 +174,30 @@ export class GitReader {
         });
         return { ...status, files };
     }
-    /** 整仓库的提交历史，引用不允许成为选项。 */
+    /** HEAD 指着的提交在不在：刚 git init、还没有提交的仓库没有 */
+    async hasHead(r) {
+        try {
+            await runGit("query", ["rev-parse", "--verify", "-q", "--end-of-options", "HEAD^{commit}"], { ...this.options, cwd: r.root });
+            return true;
+        }
+        catch (error) {
+            // 退出码 1 是「没有这个提交」；别的（超时、git 起不来）不当成空仓库
+            return !(error instanceof ApiError &&
+                error.def === ERRORS.gitFailed &&
+                error.params.exitCode === 1);
+        }
+    }
+    /**
+     * 整仓库的提交历史。ref 只收三样：HEAD、提交号、照 git 规矩合法的分支名（「功能/登录」「fix#12」都算）；
+     * HEAD~1、a..b、@{u} 这类写法不收。后面跟着 --end-of-options，不会变成选项。
+     */
     async log(r, o) {
         if (r.subdir)
             throw new ApiError(ERRORS.gitNotRepo);
         if (o?.ref !== undefined &&
-            (!/^[A-Za-z0-9._/@{}^~-]{1,200}$/.test(o.ref) || o.ref.startsWith("-")))
+            o.ref !== "HEAD" &&
+            !COMMIT.test(o.ref) &&
+            !BRANCH.test(o.ref))
             throw new ApiError(ERRORS.invalid, { field: "ref" });
         const limit = o?.limit ?? 50;
         const skip = o?.skip ?? 0;
@@ -186,14 +205,27 @@ export class GitReader {
             throw new ApiError(ERRORS.invalid, { field: "limit" });
         if (!Number.isInteger(skip) || skip < 0)
             throw new ApiError(ERRORS.invalid, { field: "skip" });
-        return parseLog(await this.query(r, [
-            "log",
-            "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
-            `--max-count=${Math.min(limit, 200)}`,
-            `--skip=${skip}`,
-            "--end-of-options",
-            ...(o?.ref ? [o.ref] : []),
-        ], true));
+        let out;
+        try {
+            out = await this.query(r, [
+                "log",
+                "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
+                `--max-count=${Math.min(limit, 200)}`,
+                `--skip=${skip}`,
+                "--end-of-options",
+                ...(o?.ref ? [o.ref] : []),
+            ], true);
+        }
+        catch (error) {
+            // 还没有提交的新仓库：git log 是出错（does not have any commits yet），这里回空列表，和 status、refs 一个口径
+            if (error instanceof ApiError &&
+                error.def === ERRORS.gitFailed &&
+                (o?.ref === undefined || o.ref === "HEAD") &&
+                !(await this.hasHead(r)))
+                return [];
+            throw error;
+        }
+        return parseLog(out);
     }
     /** 分支及跟踪关系。 */
     async refs(r) {
@@ -218,9 +250,9 @@ export class GitReader {
     async stashes(r) {
         return parseStashes(await this.query(r, ["stash", "list", "--format=%gd%x00%H%x00%at%x00%gs%x1e"], true));
     }
-    /** 目录内增删行数，路径相对项目根（`--relative`）。 */
+    /** 目录内增删行数，路径相对项目根（`--relative`）。输出太大被截断时丢掉最后那条半截的，别的照给 */
     async numstat(r, o) {
-        return parseNumstat((await runGit("diff", [
+        return parseNumstat(wholeRecords(await runGit("diff", [
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -229,7 +261,7 @@ export class GitReader {
             "--relative",
             "--ignore-submodules=dirty",
             ...(o?.staged ? ["--cached"] : []),
-        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
+        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) }), 0));
     }
     /**
      * 一次提交的详情：说明全文，和它在哪些分支里（最多列 COMMIT_BRANCHES_MAX 个，另给总数）。
@@ -252,16 +284,32 @@ export class GitReader {
             .split("\0");
         if (!oid || !/^\d+$/.test(time ?? ""))
             throw new ApiError(ERRORS.gitFailed, { detail: "unexpected output" });
-        const branches = (await this.query(r, [
-            "branch",
-            "--all",
-            "--format=%(refname:short)",
-            "--contains",
-            oid,
-        ]))
-            .toString()
-            .split("\n")
-            .filter((name) => name && !name.endsWith("/HEAD"));
+        // 「在哪些分支里」单独兜错：分支很多、历史很长时这一步会超时，不能连说明也看不到
+        // 用 for-each-ref 而不是 git branch --contains：后者会印出「(HEAD detached at …)」和 origin/HEAD 的短名 origin
+        let branches = [];
+        let branchesTotal = -1;
+        try {
+            branches = (await this.query(r, [
+                "for-each-ref",
+                "--format=%(refname)",
+                `--contains=${oid}`,
+                "refs/heads",
+                "refs/remotes",
+            ]))
+                .toString()
+                .split("\n")
+                .flatMap((ref) => ref.startsWith("refs/heads/")
+                ? [ref.slice("refs/heads/".length)]
+                : ref.startsWith("refs/remotes/") &&
+                    !/^refs\/remotes\/.*\/HEAD$/.test(ref)
+                    ? [ref.slice("refs/remotes/".length)]
+                    : []);
+            branchesTotal = branches.length;
+        }
+        catch (error) {
+            if (!(error instanceof ApiError))
+                throw error;
+        }
         return {
             oid,
             parents: (parents ?? "").split(" ").filter(Boolean),
@@ -272,7 +320,8 @@ export class GitReader {
             body: body.join("\0").trimEnd(),
             truncated: shown.truncated,
             branches: branches.slice(0, COMMIT_BRANCHES_MAX),
-            branchesTotal: branches.length,
+            /** -1：没查出来（超时、分支太多） */
+            branchesTotal,
         };
     }
     /**
@@ -282,42 +331,60 @@ export class GitReader {
     async commitFiles(r, commit) {
         if (r.subdir)
             throw new ApiError(ERRORS.gitNotRepo);
-        return parseNumstat((await runGit("diff", [
-            ...showCommit(commit),
-            "--numstat",
-            "-z",
-            "--end-of-options",
-            commit,
-        ], { ...this.options, cwd: r.root, config: await this.filterConfig(r) })).stdout);
+        const out = await runGit("diff", [...showCommit(commit), "--numstat", "-z", "--end-of-options", commit], { ...this.options, cwd: r.root, config: await this.filterConfig(r) });
+        // 列表不全时不给半份：少了哪些文件主人看不出来
+        if (out.truncated)
+            throw new ApiError(ERRORS.tooLarge);
+        return parseNumstat(out.stdout);
     }
     /**
      * 一个文件的补丁：工作区或暂存区对 HEAD 的；给了 commit 就是那次提交里的。
      * 已删除文件也可查看；路径只做字符串边界校验。
+     * 改名的文件要连改名前的路径一起比（origPath）：只按新路径取，git 配不上对，整个文件会显示成「全是新增」。
+     * 看某次提交时没给 origPath 的，补丁像是新文件就自己去那次提交的文件列表里找它是从哪儿改名来的。
      */
     async diff(r, rel, o) {
         const normalized = relativePath(rel);
-        if (o?.commit !== undefined && r.subdir)
+        const commit = o?.commit;
+        if (commit !== undefined && r.subdir)
             throw new ApiError(ERRORS.gitNotRepo);
-        const result = await runGit("diff", [
-            ...(o?.commit === undefined
-                ? [
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    // 补丁头里的路径也相对项目根，和 status、numstat 一个口径
-                    "--relative",
-                    "--ignore-submodules=dirty",
-                    ...(o?.staged ? ["--cached"] : []),
-                ]
-                : [...showCommit(o.commit), "--end-of-options", o.commit]),
-            "--",
-            normalized,
-        ], {
-            ...this.options,
-            cwd: r.root,
-            config: await this.filterConfig(r),
-            maxBytes: o?.maxBytes ?? 1024 ** 2,
-        });
-        return { patch: result.stdout.toString(), truncated: result.truncated };
+        const config = await this.filterConfig(r);
+        const run = async (orig) => {
+            const result = await runGit("diff", [
+                ...(commit === undefined
+                    ? [
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        // 补丁头里的路径也相对项目根，和 status、numstat 一个口径
+                        "--relative",
+                        "--ignore-submodules=dirty",
+                        ...(o?.staged ? ["--cached"] : []),
+                        ...(orig === undefined ? [] : ["-M"]),
+                    ]
+                    : [
+                        ...showCommit(commit),
+                        ...(orig === undefined ? [] : ["-M"]),
+                        "--end-of-options",
+                        commit,
+                    ]),
+                "--",
+                ...(orig === undefined ? [] : [orig]),
+                normalized,
+            ], {
+                ...this.options,
+                cwd: r.root,
+                config,
+                maxBytes: o?.maxBytes ?? 1024 ** 2,
+            });
+            return { patch: result.stdout.toString(), truncated: result.truncated };
+        };
+        if (o?.origPath !== undefined)
+            return run(relativePath(o.origPath));
+        const plain = await run();
+        if (commit === undefined || !/^new file mode /m.test(plain.patch.slice(0, 2048)))
+            return plain;
+        const from = (await this.commitFiles(r, commit).catch(() => [])).find((file) => file.path === normalized)?.origPath;
+        return from === undefined ? plain : run(relativePath(from));
     }
 }

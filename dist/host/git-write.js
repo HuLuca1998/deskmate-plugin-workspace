@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ApiError, ERRORS } from "./errors.js";
 import { parseLog, parseNumstat } from "./git-parse.js";
-import { runGit } from "./git-run.js";
+import { runGit, wholeRecords } from "./git-run.js";
 /**
  * Git 写操作第一批（docs/adr-025-Git写操作第一批.md）：更新（只快进）、推送、强制推送。
  * 和只读那边一样只有具体操作，没有通用的「跑 git」；联网之前先查仓库自己的配置里有没有能执行程序的东西。
@@ -133,7 +133,7 @@ export class GitWriter {
                 "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e",
                 `--max-count=${PUSH_COMMITS_MAX}`,
                 ...range,
-            ]));
+            ], "write", 0x1e));
             const base = remoteOid
                 ? ((await this.oid(r, undefined, [
                     "merge-base",
@@ -149,7 +149,7 @@ export class GitWriter {
                 "-z",
                 base,
                 localOid,
-            ], "diff"));
+            ], "diff", 0));
             return {
                 branch,
                 ...up,
@@ -273,7 +273,10 @@ export class GitWriter {
             try {
                 out = await this.run(r, ["config", scope, "--includes", "--null", "--list"], "query");
             }
-            catch {
+            catch (error) {
+                // 配置大到读不全：没读到的那一段里可能就有能执行程序的项，不放行
+                if (error instanceof ApiError && error.def === ERRORS.tooLarge)
+                    throw new ApiError(ERRORS.gitUnsafeConfig, { key: `config ${scope}` });
                 // 没开分工作树配置时 --worktree 读不了：--local 已经读全了
                 if (scope === "--worktree")
                     continue;
@@ -325,8 +328,17 @@ export class GitWriter {
             return undefined;
         }
     }
-    async run(r, args, kind = "write") {
-        return (await runGit(kind, args, { ...this.options, cwd: r.root })).stdout;
+    /**
+     * 输出被截断（超过 8 MiB）时：给了 cut（记录分隔符）就切掉最后那条半截的记录，前面的照用——推送预览的提交、
+     * 文件列表本来就只显示前一段；没给就当出错，半截的输出不拿去判断（配置、引用、提交号）。
+     */
+    async run(r, args, kind = "write", cut) {
+        const out = await runGit(kind, args, { ...this.options, cwd: r.root });
+        if (!out.truncated)
+            return out.stdout;
+        if (cut === undefined)
+            throw new ApiError(ERRORS.tooLarge);
+        return wholeRecords(out, cut);
     }
     queued(r, job) {
         const next = (this.queues.get(r.commonDir) ?? Promise.resolve()).then(job, job);
